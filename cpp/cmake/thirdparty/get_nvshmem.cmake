@@ -1,6 +1,6 @@
 # =============================================================================
 # cmake-format: off
-# SPDX-FileCopyrightText: Copyright (c) 2023-2025, NVIDIA CORPORATION.
+# SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # cmake-format: on
 # =============================================================================
@@ -16,10 +16,8 @@ function(find_and_configure_nvshmem)
     nvshmem ${PKG_VERSION}
     GLOBAL_TARGETS nvshmem::nvshmem nvshmem::nvshmem_device nvshmem::nvshmem_host
     CPM_ARGS
-    EXCLUDE_FROM_ALL
-      ${PKG_EXCLUDE_FROM_ALL}
-      URL
-      https://developer.download.nvidia.cn/compute/redist/nvshmem/${PKG_VERSION}/source/nvshmem_src_${PKG_VERSION}-${PKG_VERSION_BRANCH}.txz
+    EXCLUDE_FROM_ALL ${PKG_EXCLUDE_FROM_ALL}
+    URL https://developer.download.nvidia.cn/compute/redist/nvshmem/${PKG_VERSION}/source/nvshmem_src_${PKG_VERSION}-${PKG_VERSION_BRANCH}.txz
     OPTIONS "NVSHMEM_IBGDA_SUPPORT ON" "NVSHMEM_IBDEVX_SUPPORT ON" "NVSHMEM_BUILD_EXAMPLES OFF"
             "NVSHMEM_BUILD_TESTS OFF" "NVSHMEM_PREFIX ${PKG_INSTALL_DIR}"
   )
