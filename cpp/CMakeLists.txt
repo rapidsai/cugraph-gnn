@@ -5,7 +5,7 @@
 # cmake-format: on
 # =============================================================================
 
-cmake_minimum_required(VERSION 4.0 FATAL_ERROR)
+cmake_minimum_required(VERSION 4.3 FATAL_ERROR)
 
 include(../cmake/rapids_config.cmake)
 include(rapids-cmake)
@@ -71,6 +71,10 @@ endif()
 
 # ##################################################################################################
 # * compiler options -----------------------------------------------------------
+
+# Disable CMake's automatic module scanning for C++ files. This project doesn't use C++20 modules,
+# and the scanning can cause issues for some versions of 'sccache'.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # * find CUDAToolkit package
 # * determine GPU architectures
