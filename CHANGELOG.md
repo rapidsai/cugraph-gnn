@@ -1,3 +1,38 @@
+# cugraph-gnn 26.12.00 (9 Dec 2026)
+
+### 🚨 Breaking Changes
+### 🐛 Bug Fixes
+* Avoid CMake 4.5 CUDA target export incompatibility by @vyasr in https://github.com/rapidsai/cugraph-gnn/pull/571
+### 🚀 New Features
+### 🛠️ Improvements
+* Update pip devcontainers to UCX 1.21 by @bdice in https://github.com/rapidsai/cugraph-gnn/pull/538
+* Forward-merge release/26.10 into main (conflict resolution) by @msarahan in https://github.com/rapidsai/cugraph-gnn/pull/542
+* Use new `verify-dependencies` hook from pre-commit-hooks by @KyleFromNVIDIA in https://github.com/rapidsai/cugraph-gnn/pull/546
+* Update Doxygen to 1.18.0 by @vuule in https://github.com/rapidsai/cugraph-gnn/pull/545
+* Seed pre-commit cache from main builds by @bdice in https://github.com/rapidsai/cugraph-gnn/pull/553
+* Replace CUB umbrella header with specific includes by @bdice in https://github.com/rapidsai/cugraph-gnn/pull/554
+* remove stray file by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/551
+* ci: use proxy cache for pypi.anaconda.org, remove pip indices from dependencies.yaml by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/552
+* Drop Python 3.11 support by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/555
+* Use new `constraints` type from DFG by @KyleFromNVIDIA in https://github.com/rapidsai/cugraph-gnn/pull/517
+* Upgrade conda builds to latest rattler-build by @vyasr in https://github.com/rapidsai/cugraph-gnn/pull/557
+* Remove temporary rattler-build installer by @vyasr in https://github.com/rapidsai/cugraph-gnn/pull/558
+* Remove `constraints` argument from `rapids-generate-pip-constraints` by @KyleFromNVIDIA in https://github.com/rapidsai/cugraph-gnn/pull/561
+* Use rapids-github-fetch in ci/check_style.sh by @bdice in https://github.com/rapidsai/cugraph-gnn/pull/559
+* skip scanning for C++20 modules by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/562
+* Remove CI telemetry setup and reporting by @msarahan in https://github.com/rapidsai/cugraph-gnn/pull/560
+* remove dependency on 'pytest-forked' by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/565
+* Build and test with CUDA 13.4.3 by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/563
+* ci: Revert matrix_type overrides in for CUDA 13.4 by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/566
+* Update pip devcontainers to UCX 1.21.1 by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/575
+* libwholegraph: avoid re-building libwholegraph.so in devcontainers by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/585
+* drop dependency on 'cugraph' by @jameslamb in https://github.com/rapidsai/cugraph-gnn/pull/584
+
+## New Contributors
+* @vuule made their first contribution in https://github.com/rapidsai/cugraph-gnn/pull/545
+
+**Full Changelog**: https://github.com/rapidsai/cugraph-gnn/compare/v26.12.00a...release/26.12
+
 # cugraph-gnn 26.08.00 (5 Aug 2026)
 
 ### 🚨 Breaking Changes
