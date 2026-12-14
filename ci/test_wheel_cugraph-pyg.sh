@@ -19,13 +19,10 @@ rapids-generate-pip-constraints test_cugraph_pyg "${PIP_CONSTRAINT}"
 # notes:
 #
 #   * echo to expand wildcard before adding `[extra]` requires for pip
-#   * '--extra-index-url pypi.nvidia.com' can be removed when 'cugraph' and
-#     its dependencies are available from pypi.org
 #
 PIP_INSTALL_ARGS=(
   --prefer-binary
   --constraint "${PIP_CONSTRAINT}"
-  --extra-index-url 'https://pypi.nvidia.com'
   "${LIBWHOLEGRAPH_WHEELHOUSE}"/*.whl
   "$(echo "${PYLIBWHOLEGRAPH_WHEELHOUSE}"/pylibwholegraph_"${RAPIDS_PY_CUDA_SUFFIX}"*.whl)"
   "$(echo "${CUGRAPH_PYG_WHEELHOUSE}"/cugraph_pyg_"${RAPIDS_PY_CUDA_SUFFIX}"*.whl)[test]"
