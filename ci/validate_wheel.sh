@@ -21,11 +21,11 @@ PYDISTCHECK_ARGS=(
 if [[ "${package_dir}" == "python/libwholegraph" ]]; then
     if [[ "${RAPIDS_CUDA_MAJOR}" == "12" ]]; then
         PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '75Mi'
+            --max-allowed-size-compressed '65Mi'
         )
     else
         PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '40Mi'
+            --max-allowed-size-compressed '25Mi'
         )
     fi
 elif [[ "${package_dir}" != "python/cugraph-pyg" ]] && \
