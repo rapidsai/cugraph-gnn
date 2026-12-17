@@ -6,6 +6,7 @@
 import gc
 import glob
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from typing import NamedTuple, Tuple
 
@@ -179,8 +180,10 @@ def load_feature_tensor(
     feature_storage_location,
     scada_access_mode="span",
     nvtx_range_factory=None,
+    *,
+    prefetch=True,
 ):
-    """Load every feature shard with one shard live at a time."""
+    """Scatter feature shards with at most one lookahead shard per rank."""
     timing = TimingAccumulator()
     loaded_shards = 0
     loaded_bytes = 0
@@ -261,15 +264,18 @@ def load_feature_tensor(
             [shard for shard in metadata.shards[start:stop] if shard[2] > 0]
         )
     own_shards = shards_by_rank[rank]
-    for step in range(max(map(len, shards_by_rank))):
-        owns_shard = step < len(own_shards)
-        if owns_shard:
-            filename, row_offset, row_count = own_shards[step]
+    scatter_stream = torch.cuda.current_stream()
+    # The pylibcudf decoder accepts a CUDA stream explicitly. The cuDF fallback
+    # uses its own stream conventions and stays on the serial path.
+    pipeline = prefetch and decode_memory is not None and len(own_shards) > 1
+    decode_stream = torch.cuda.Stream(device=scatter_stream.device) if pipeline else scatter_stream
+
+    def prepare_shard(shard):
+        filename, row_offset, row_count = shard
+        with torch.cuda.device(decode_stream.device), torch.cuda.stream(decode_stream):
             with component_range("PY_feature_population_parquet_read_prepare"):
                 with timing.measure_wall("owner_parquet_read_prepare"):
-                    values = _read_feature_shard(
-                        filename, metadata.dtype, decode_memory
-                    )
+                    values = _read_feature_shard(filename, metadata.dtype, decode_memory)
             expected_shape = (row_count, feature_dim)
             if values.shape != expected_shape:
                 raise ValueError(
@@ -284,31 +290,52 @@ def load_feature_tensor(
             with component_range("PY_feature_population_index_create"):
                 with timing.measure_wall("owner_index_create"):
                     indices = torch.arange(
-                        row_offset,
-                        row_offset + row_count,
-                        dtype=torch.int64,
-                        device="cuda",
+                        row_offset, row_offset + row_count, dtype=torch.int64,
+                        device=decode_stream.device,
                     )
-            loaded_shards += 1
-            loaded_bytes += values.numel() * values.element_size()
-        else:
-            values = empty_values
-            indices = empty_indices
+            ready = decode_stream.record_event() if pipeline else None
+        return indices, values, ready
 
-        with component_range("PY_feature_population_scatter_submit"):
-            with timing.measure_wall("distributed_scatter_submit"):
-                tensor[indices] = values
-        # Scatter is asynchronous; finish consuming the RMM allocation
-        # before freeing it and decoding the next shard.
-        with component_range("PY_feature_population_scatter_wait"):
-            with timing.measure_wall("distributed_scatter_wait"):
-                torch.cuda.current_stream().synchronize()
-        if owns_shard:
-            with component_range("PY_feature_population_owner_cleanup"):
-                with timing.measure_wall("owner_cleanup"):
-                    del indices
-                    # Refcounting frees the decoded shard; no gc needed.
-                    del values
+    # The worker only decodes and prepares local shards. Collective scatters
+    # stay on the caller's thread and follow the same sequence on every rank.
+    executor_context = ThreadPoolExecutor(max_workers=1) if pipeline else nullcontext()
+    try:
+        with executor_context as executor:
+            pending = executor.submit(prepare_shard, own_shards[0]) if pipeline else None
+            for step in range(max(map(len, shards_by_rank))):
+                owns_shard = step < len(own_shards)
+                if owns_shard:
+                    if executor is None:
+                        indices, values, ready = prepare_shard(own_shards[step])
+                    else:
+                        with timing.measure_wall("owner_prefetch_wait"):
+                            indices, values, ready = pending.result()
+                        scatter_stream.wait_event(ready)
+                        pending = (
+                            executor.submit(prepare_shard, own_shards[step + 1])
+                            if step + 1 < len(own_shards) else None
+                        )
+                    loaded_shards += 1
+                    loaded_bytes += values.numel() * values.element_size()
+                else:
+                    indices, values = empty_indices, empty_values
+
+                try:
+                    with component_range("PY_feature_population_scatter_submit"):
+                        with timing.measure_wall("distributed_scatter_submit"):
+                            tensor[indices] = values
+                finally:
+                    # Hold both Python references until the consumer stream
+                    # has finished using them, including on error.
+                    with component_range("PY_feature_population_scatter_wait"):
+                        with timing.measure_wall("distributed_scatter_wait"):
+                            scatter_stream.record_event().synchronize()
+                    del indices, values
+    finally:
+        if pipeline:
+            # The executor has joined. Finish any outstanding producer work
+            # before its RMM resource is released, including on error.
+            decode_stream.synchronize()
 
     # FeatureStore recognizes DistTensor and retains this object by reference.
     with component_range("PY_feature_population_store_register"):

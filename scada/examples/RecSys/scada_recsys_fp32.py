@@ -4,6 +4,9 @@ import gc
 import warnings
 from argparse import ArgumentParser
 from datetime import timedelta
+from time import perf_counter
+
+from dataset_utils import validation_partition
 
 from feature_loading import (
     SCADA_ACCESS_MODES,
@@ -223,21 +226,24 @@ def _finish_round_robin_load(rank, world_size):
 
 
 def _random_edge_subset(edge_index, max_edges):
-    if max_edges is None:
-        return edge_index
-
+    # Sample from the GLOBAL training matrix, so workers with no input shards
+    # can still participate in every sampler, feature gather, and DDP step.
+    if edge_index.shape[1] == 0:
+        raise ValueError("The training split must contain at least one edge")
+    if max_edges <= 0:
+        raise ValueError("The training edge limit must be positive")
     indices = torch.randint(
         edge_index.shape[1],
         (max_edges,),
-        device=edge_index.device,
+        device="cuda",
     )
-    return edge_index[:, indices]
+    return edge_index[indices]
 
 
-def _make_cpu_dist_edge_indices(train_edge_index, test_edge_index):
+def _make_cpu_dist_edge_indices(local_edge_index, split_name):
     rank = torch.distributed.get_rank()
     world_size = torch.distributed.get_world_size()
-    local_num_edges = train_edge_index.shape[1] + test_edge_index.shape[1]
+    local_num_edges = local_edge_index.shape[1]
 
     local_size = torch.tensor(
         local_num_edges, device="cuda", dtype=torch.int64
@@ -245,6 +251,8 @@ def _make_cpu_dist_edge_indices(train_edge_index, test_edge_index):
     sizes = torch.empty(world_size, device="cuda", dtype=torch.int64)
     torch.distributed.all_gather_into_tensor(sizes, local_size)
     global_num_edges = int(sizes.sum())
+    if global_num_edges == 0:
+        raise ValueError(f"The {split_name} split must contain at least one edge")
     offset = int(sizes[:rank].sum()) if rank > 0 else 0
 
     # DistMatrix represents COO columns and rows as equal-length distributed
@@ -252,28 +260,33 @@ def _make_cpu_dist_edge_indices(train_edge_index, test_edge_index):
     matrix_shape = (global_num_edges, global_num_edges)
     edge_index = DistMatrix(
         shape=matrix_shape,
-        dtype=train_edge_index.dtype,
+        dtype=local_edge_index.dtype,
         device="cpu",
         format="coo",
     )
 
-    train_end = offset + train_edge_index.shape[1]
-    train_indices = torch.arange(
-        offset, train_end, device=train_edge_index.device
+    indices = torch.arange(
+        offset, offset + local_num_edges, device=local_edge_index.device
     )
-    edge_index[train_indices] = train_edge_index
-    del train_indices
-
-    test_end = train_end + test_edge_index.shape[1]
-    test_indices = torch.arange(
-        train_end, test_end, device=test_edge_index.device
-    )
-    edge_index[test_indices] = test_edge_index
-    del test_indices
+    edge_index[indices] = local_edge_index
 
     reverse_edge_index = edge_index.transpose(view=True)
 
     return edge_index, reverse_edge_index
+
+
+def _validation_edges(edge_index, max_edges_per_rank):
+    start, count, evaluated_count = validation_partition(
+        edge_index.shape[1],
+        torch.distributed.get_rank(),
+        torch.distributed.get_world_size(),
+        max_edges_per_rank,
+    )
+    indices = torch.arange(start, start + count, device="cuda")
+    weights = (indices < evaluated_count).to(torch.float32)
+    # Repeat the last valid edge only to keep collective call counts equal.
+    # Padding receives zero weight in the final distributed validation metric.
+    return edge_index[indices.clamp(max=evaluated_count - 1)], weights
 
 
 def load_graph_data(dataset_path, feature_storage_location, scada_access_mode):
@@ -341,26 +354,27 @@ def load_graph_data(dataset_path, feature_storage_location, scada_access_mode):
     stage_start_event.record()
     
     edge_weight = torch.empty(
-        train_edge_index.shape[1] + test_edge_index.shape[1],
+        train_edge_index.shape[1],
         dtype=torch.float32,
         device=device,
     )
     edge_weight[:train_edge_index.shape[1]] = random.random()
 
-    edge_weight[train_edge_index.shape[1]:] = random.random()
-
-    eli_train = _random_edge_subset(train_edge_index, args.max_train_iter * batch_size)
-    eli_test = _random_edge_subset(test_edge_index, args.max_test_iter * batch_size)
-    print(
-        f"Rank {rank}: sampled train/test edge shapes: "
-        f"{eli_train.shape[1]}, {eli_test.shape[1]}"
-    )
-
     edge_index, reverse_edge_index = _make_cpu_dist_edge_indices(
-        train_edge_index, test_edge_index
+        train_edge_index, "training"
     )
     del train_edge_index
+    eli_train = _random_edge_subset(edge_index, args.max_train_iter * batch_size)
+    test_matrix, test_reverse = _make_cpu_dist_edge_indices(test_edge_index, "test")
     del test_edge_index
+    eli_test = _validation_edges(test_matrix, args.max_test_iter * batch_size)
+    torch.cuda.current_stream().synchronize()
+    del test_reverse
+    del test_matrix
+    print(
+        f"Rank {rank}: sampled train/test edge shapes: "
+        f"{eli_train.shape[1]}, {eli_test[0].shape[1]}"
+    )
 
     stage_end_event.record()
     torch.cuda.synchronize()
@@ -455,6 +469,7 @@ def load_graph_data(dataset_path, feature_storage_location, scada_access_mode):
             world_size=world_size,
             feature_storage_location=feature_storage_location,
             scada_access_mode=scada_access_mode,
+            prefetch=not args.serial_feature_loading,
         )
     with population_timing.measure_wall("customer_barrier"):
         torch.distributed.barrier()
@@ -468,6 +483,7 @@ def load_graph_data(dataset_path, feature_storage_location, scada_access_mode):
             world_size=world_size,
             feature_storage_location=feature_storage_location,
             scada_access_mode=scada_access_mode,
+            prefetch=not args.serial_feature_loading,
         )
     with population_timing.measure_wall("product_barrier"):
         torch.distributed.barrier()
@@ -538,7 +554,7 @@ def create_graph_loaders(eli_train, eli_test, feature_store, graph_store,
 
     print("++++++++++++++Train Test Shapes+++++++++++++++")
     print(f"Rank:{global_rank}: eli_train: ", eli_train.shape)
-    print(f"Rank:{global_rank}: eli_test: ", eli_test.shape)
+    print(f"Rank:{global_rank}: eli_test: ", eli_test[0].shape)
     print("+++++++++++++++++++++++++++++")
     train_nodes = get_node_list(
         eli_train, sampling_factor=sampling_factor
@@ -551,34 +567,28 @@ def create_graph_loaders(eli_train, eli_test, feature_store, graph_store,
             (node2, f"rev_{verb}", node1): num_neighbors,
         },
         batch_size=batch_size,
-        local_seeds_per_call=4096,
+        local_seeds_per_call=max(4096, batch_size),
         shuffle=False,
-        drop_last=True,
+        drop_last=False,
         input_nodes=(node2, train_nodes),  # Sample from customer nodes
         weight_attr='edge_weight',
     )
 
-    test_nodes = torch.unique(eli_test[1])
-    # Synchronize test node list size
-    local_test_size = torch.tensor([len(test_nodes)], device=torch.device(torch.cuda.current_device()))
-    min_test_size = local_test_size.clone()
-    torch.distributed.all_reduce(min_test_size, op=torch.distributed.ReduceOp.MIN)
-    test_nodes = test_nodes[:min_test_size.item()]
-
-    if global_rank == 0:
-        print(f"Synchronized test node list size: {min_test_size.item()} nodes per rank")
-
-    val_loader = NeighborLoader(
+    test_edges, test_weights = eli_test
+    val_loader = LinkNeighborLoader(
         data=(feature_store, graph_store),
         num_neighbors={
             (node1, verb, node2): num_neighbors,
             (node2, f"rev_{verb}", node1): num_neighbors,
         },
         batch_size=batch_size,
-        local_seeds_per_call=4096,
+        local_seeds_per_call=max(4096, batch_size),
         shuffle=False,
-        drop_last=True,
-        input_nodes=(node2, test_nodes),
+        drop_last=False,
+        edge_label_index=((node1, verb, node2), test_edges),
+        # No loader-generated negatives: these labels carry padding weights.
+        # validate() generates negatives and scores only edge_label_index.
+        edge_label=test_weights,
         weight_attr='edge_weight',
     )
     return train_loader, val_loader
@@ -586,10 +596,13 @@ def create_graph_loaders(eli_train, eli_test, feature_store, graph_store,
 
 class HeteroGNN(nn.Module):
     def __init__(self, hidden_channels, out_channels, num_layers, metadata,
-                 product_feature_dim, customer_feature_dim):
+                 product_feature_dim, customer_feature_dim, layer_aggregation="last"):
         super().__init__()
+        if layer_aggregation not in ("last", "jk-concat"):
+            raise ValueError(f"Unsupported layer aggregation: {layer_aggregation!r}")
         self.num_layers = num_layers
         self.hidden_channels = hidden_channels
+        self.layer_aggregation = layer_aggregation
 
         # Project the existing node features instead of learning an embedding
         # vector for every node ID.
@@ -640,9 +653,11 @@ class HeteroGNN(nn.Module):
             })
             self.norms.append(norm_dict)
         
-        # JK-Net projection head (concat mode: hidden_channels * num_layers -> hidden_channels -> out_channels)
+        encoder_width = hidden_channels
+        if self.layer_aggregation == "jk-concat":
+            encoder_width *= num_layers
         self.projection = nn.Sequential(
-            Linear(hidden_channels * num_layers, hidden_channels),
+            Linear(encoder_width, hidden_channels),
             nn.ReLU(),
             Linear(hidden_channels, out_channels),
         )
@@ -684,8 +699,7 @@ class HeteroGNN(nn.Module):
         }
         
         
-        # Apply GNN layers with JK-Net: collect each layer's output
-        layer_outputs = []
+        layer_outputs = [] if self.layer_aggregation == "jk-concat" else None
         for i, (conv_dict, norm_dict) in enumerate(zip(self.convs, self.norms)):
             # Store updated embeddings
             updated_x = {}
@@ -708,8 +722,8 @@ class HeteroGNN(nn.Module):
             # Apply normalization to each node type separately
             x_dict = {key: norm_dict[key](x) for key, x in x_dict.items()}
             
-            # JK-Net: collect post-norm representation from each layer
-            layer_outputs.append({key: x_dict[key] for key in x_dict})
+            if layer_outputs is not None:
+                layer_outputs.append(x_dict)
             
             if i < self.num_layers - 1:
                 x_dict = {key: F.gelu(x) for key, x in x_dict.items()}  # GELU instead of ReLU
@@ -717,12 +731,12 @@ class HeteroGNN(nn.Module):
                 x_dict = {key: F.dropout(x, p=dropout_rate, training=self.training) 
                         for key, x in x_dict.items()}
         
-        # JK-Net concat aggregation: concatenate all layer outputs per node type
-        x_dict = {
+        if layer_outputs is None:
+            return x_dict
+        return {
             key: torch.cat([layer[key] for layer in layer_outputs], dim=-1)
-            for key in layer_outputs[0]
+            for key in x_dict
         }
-        return x_dict
     
     def get_embeddings(
         self,
@@ -750,7 +764,9 @@ class HeteroGNN(nn.Module):
         return normalized, x_dict
     
 
-def link_prediction_loss(z_src, z_dst, edge_index, num_negative_samples=1):
+def link_prediction_loss(
+    z_src, z_dst, edge_index, num_negative_samples=1, reduction="mean"
+):
     """
     Binary cross-entropy loss for link prediction with negative sampling.
     
@@ -759,6 +775,7 @@ def link_prediction_loss(z_src, z_dst, edge_index, num_negative_samples=1):
         z_dst: Destination node embeddings (e.g., product)
         edge_index: Positive edges (2, num_edges)
         num_negative_samples: Number of negative samples per positive edge
+        reduction: "mean" or "none" (one loss per positive edge)
     
     Returns:
         Link prediction loss
@@ -798,14 +815,21 @@ def link_prediction_loss(z_src, z_dst, edge_index, num_negative_samples=1):
     # Binary cross-entropy loss
     pos_loss = F.binary_cross_entropy_with_logits(
         pos_scores, 
-        torch.ones_like(pos_scores)
+        torch.ones_like(pos_scores),
+        reduction="none",
     )
     neg_loss = F.binary_cross_entropy_with_logits(
         neg_scores, 
-        torch.zeros_like(neg_scores)
+        torch.zeros_like(neg_scores),
+        reduction="none",
     )
-    
-    return (pos_loss + neg_loss) / 2
+    neg_loss = neg_loss.view(num_negative_samples, num_edges).mean(dim=0)
+    per_edge_loss = (pos_loss + neg_loss) / 2
+    if reduction == "none":
+        return per_edge_loss
+    if reduction != "mean":
+        raise ValueError(f"Unsupported loss reduction {reduction!r}")
+    return per_edge_loss.mean()
 
 
 def num_seed_nodes(node_store):
@@ -850,48 +874,50 @@ def symmetric_contrastive_loss(z1, z2, seed_ids1, seed_ids2, temperature):
     )
 
 
-from torch.cuda.amp import autocast, GradScaler
-def train(model, train_loader, val_loader, optimizer, temperature=0.1,
+def gather_paired_features(feature_store, batch1, batch2):
+    """Fetch each sampled node once per type and restore both views' local order."""
+    # Every rank must gather both types in the same order, including empty sets.
+    for node_type in ("customer", "product"):
+        ids1 = batch1[node_type].n_id
+        ids2 = batch2[node_type].n_id
+        ids, inverse = torch.unique(torch.cat((ids1, ids2)), return_inverse=True)
+        features = feature_store[node_type, "x", ids]
+        split = ids1.numel()
+        batch1[node_type].x = features.index_select(0, inverse[:split])
+        batch2[node_type].x = features.index_select(0, inverse[split:])
+
+
+def train(model, train_loader, val_loader, optimizer, feature_store, temperature=0.1,
           num_epochs=1, min_prev_losses=0, contrastive_weight=0.1):
     """
     Train with averaged two-view link loss and seed-product contrastive loss
     """
     device = torch.device(torch.cuda.current_device())
-    losses = []  # List to track losses per batch
-    link_pred_losses = [] 
-    avg_last_100 = []
-    avg_loss = []
-    link_avg_loss =  []
-    val_losses = []
-   
-    train_stage_start_event = torch.cuda.Event(enable_timing=True)
-    train_stage_end_event = torch.cuda.Event(enable_timing=True)
+    avg_last_100, avg_loss, link_avg_loss, val_losses = [], [], [], []
 
-    for epoch in range(num_epochs):
-        epoch = start_epoch + epoch
-        train_stage1_time_ms = 0.0
-        train_stage2_time_ms = 0.0
-        train_stage3_time_ms = 0.0
-        train_stage4_time_ms = 0.0
-        train_stage5_time_ms = 0.0
+    for epoch in range(start_epoch, start_epoch + num_epochs):
+        epoch_start = perf_counter()
         training_wall_timing = TimingAccumulator()
-        training_cuda_timing = CudaEventAccumulator()
+        training_cuda_timing = CudaEventAccumulator(enabled=args.cuda_timing)
         validation_wall_timing = TimingAccumulator()
-        validation_cuda_timing = CudaEventAccumulator()
+        validation_cuda_timing = CudaEventAccumulator(enabled=args.cuda_timing)
         model.train()
-        total_loss = 0
-        link_pred_total_loss = 0
-        contrastive_total_loss = 0
+        totals = torch.zeros(3, dtype=torch.float64, device=device)
+        window_loss = torch.zeros_like(totals[0])
+        window_averages = []
         num_batches = 0
-        
+
         with training_wall_timing.measure_wall("loader_iterator_init"):
             # shuffle=False preserves the seed order; each iterator samples
             # an independent neighborhood view for the same seed products.
-            train_loader_iter = iter(train_loader)
-            train_loader_iter2 = iter(train_loader)
-        pbar = tqdm(desc=f"Epoch {epoch+1}/{epoch+num_epochs}", disable=(global_rank != 0))
+            make_iterator = (
+                train_loader.__iter__ if args.separate_view_features
+                else train_loader.iter_without_features
+            )
+            train_loader_iter = make_iterator()
+            train_loader_iter2 = make_iterator()
+        pbar = tqdm(desc=f"Epoch {epoch+1}/{start_epoch+num_epochs}", disable=(global_rank != 0))
 
-        batch_idx = 0
         for batch1, batch2 in _TimedZipPairs(
             train_loader_iter,
             train_loader_iter2,
@@ -902,11 +928,12 @@ def train(model, train_loader, val_loader, optimizer, temperature=0.1,
             with training_wall_timing.measure_wall("batch_prepare"):
                 batch1 = batch1.to(device)
                 batch2 = batch2.to(device)
-       
-            #---------------------------------------------- 
+            if not args.separate_view_features:
+                with training_wall_timing.measure_wall("paired_feature_gather"):
+                    gather_paired_features(feature_store, batch1, batch2)
+
             # Stage 1 - Training Preprocessing
-            train_stage_start_event.record()
-      
+
             # Zero gradients
             with training_cuda_timing.measure("stage1_zero_grad"):
                 optimizer.zero_grad(set_to_none=True)
@@ -931,18 +958,8 @@ def train(model, train_loader, val_loader, optimizer, temperature=0.1,
                     ('product', 'rev_purchased', 'customer'): batch2['product', 'rev_purchased', 'customer'].edge_index,
                 }
 
-            train_stage_end_event.record()
-            torch.cuda.synchronize()
-            training_cuda_timing.collect_after_sync()
-
-            train_stage1_time_ms += train_stage_start_event.elapsed_time(train_stage_end_event)
-
-            #---------------------------------------------- 
-
-            #---------------------------------------------- 
             # Stage 2 - Forward Pass
-            train_stage_start_event.record()
-            
+
             # Forward pass for both views
             with training_cuda_timing.measure("stage2_model_forward"):
                 z1, x_dict1_out, z2, x_dict2_out = model(
@@ -966,32 +983,7 @@ def train(model, train_loader, val_loader, optimizer, temperature=0.1,
                 seed_ids_1 = batch1['product'].n_id[:batch_size1]
                 seed_ids_2 = batch2['product'].n_id[:batch_size2]
 
-            train_stage_end_event.record()
-            torch.cuda.synchronize()
-            training_cuda_timing.collect_after_sync()
-
-            train_stage2_time_ms += train_stage_start_event.elapsed_time(train_stage_end_event)
-
-            #---------------------------------------------- 
-
-
-            # Debug: check if views actually differ and detect dimensional collapse
-            if batch_idx%50 == 0 and global_rank == 0:
-                cos_sim = F.cosine_similarity(z1_seed, z2_seed, dim=-1).mean()
-                # Check negative similarity (random pairs) to detect collapse
-                perm = torch.randperm(
-                    z2_seed.shape[0], device=z2_seed.device
-                )
-                neg_cos_sim = F.cosine_similarity(z1_seed, z2_seed[perm], dim=-1).mean()
-                # Check embedding std (low std = collapse to point)
-                emb_std = z1_seed.std(dim=0).mean()
-                print(f"[DEBUG] Positive cosine sim: {cos_sim:.4f} | Negative cosine sim: {neg_cos_sim:.4f} | Emb std: {emb_std:.4f}")
-                print(f"[DEBUG] Gap (pos - neg): {(cos_sim - neg_cos_sim):.4f} (should be >0.3 for good training)")
-
-            #---------------------------------------------- 
-            # Stage 3: Link-prediction Loss Calculations 
-            train_stage_start_event.record()
-
+            # Stage 3: Link-prediction Loss Calculations
 
             with training_cuda_timing.measure("stage3_contrastive_loss"):
                 contrastive_loss = symmetric_contrastive_loss(
@@ -1019,96 +1011,69 @@ def train(model, train_loader, val_loader, optimizer, temperature=0.1,
                     + contrastive_weight * contrastive_loss
                 )
 
-            train_stage_end_event.record()
-            torch.cuda.synchronize()
-            training_cuda_timing.collect_after_sync()
-
-            train_stage3_time_ms += train_stage_start_event.elapsed_time(train_stage_end_event)
-
-            #---------------------------------------------- 
-
-            #---------------------------------------------- 
             # Stage 4: Backward Pass
-            train_stage_start_event.record()
-            
+
             # Backward pass
             with training_cuda_timing.measure("stage4_backward"):
                 loss.backward()
-            
+
             # Clip gradients
             with training_cuda_timing.measure("stage4_grad_clip"):
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            
+
             # Update parameters
             with training_cuda_timing.measure("stage4_optimizer"):
                 optimizer.step()
 
-            train_stage_end_event.record()
-            torch.cuda.synchronize()
-            training_cuda_timing.collect_after_sync()
-
-            train_stage4_time_ms += train_stage_start_event.elapsed_time(train_stage_end_event)
-
-            #---------------------------------------------- 
-            
-            loss_value = loss.item()
-            losses.append(loss_value)
-            total_loss += loss_value
-            link_pred_total_loss += link_pred_loss.item()
-            contrastive_total_loss += contrastive_loss.item()
+            with torch.no_grad():
+                totals += torch.stack((loss.detach(), link_pred_loss.detach(),
+                                       contrastive_loss.detach()))
+                window_loss += loss.detach()
             num_batches += 1
-            
-            if batch_idx % 100 == 99:  # Every 100 iterations (0-indexed)
-                avg_last_100.append(sum(losses[-100:]) / len(losses[-100:]))
+            if num_batches % 100 == 0:
+                window_averages.append(window_loss / 100)
+                window_loss.zero_()
 
-            batch_idx += 1
-            
-            # Optional: limit iterations for testing
-            if (args.max_train_iter is not None
-                    and batch_idx >= args.max_train_iter):
+            if num_batches >= args.max_train_iter:
                 break
-        
-        avg_loss.append(total_loss / num_batches)
-        link_avg_loss.append(link_pred_total_loss / num_batches)
+
+        pbar.close()
+        if num_batches == 0:
+            raise ValueError("Training produced no batches")
+        # One transfer waits for the training stream and materializes all metrics.
+        metrics = totals / num_batches
+        if window_averages:
+            metrics = torch.cat((metrics, torch.stack(window_averages)))
+        loss_mean, link_mean, contrastive_mean, *complete_windows = metrics.tolist()
+        training_seconds = perf_counter() - epoch_start
+        training_cuda_timing.collect_after_sync()
+        avg_loss.append(loss_mean)
+        link_avg_loss.append(link_mean)
+        avg_last_100.extend(complete_windows)
         if global_rank == 0:
             print(f"Epoch {epoch+1} - Average Loss: {avg_loss[-1]:.4f}")
             print(f"Epoch {epoch+1} - Average Link Loss: {link_avg_loss[-1]:.4f}")
             print(
                 f"Epoch {epoch+1} - Average Contrastive Loss: "
-                f"{contrastive_total_loss / num_batches:.4f}"
+                f"{contrastive_mean:.4f}"
             )
+            print(f"Training steps/s: {num_batches / training_seconds:.2f}")
             print("Running validation...")
-       
 
-        #---------------------------------------------- 
-        # Stage 5: Validation 
-        train_stage_start_event.record()
+        # Stage 5: Validation
+        validation_start = perf_counter()
 
         val_loss = validate(
             model,
             val_loader,
-            temperature=temperature,
-            contrastive_weight=contrastive_weight,
             wall_timing=validation_wall_timing,
             cuda_timing=validation_cuda_timing,
         )
         val_losses.append(val_loss)
 
-        train_stage_end_event.record()
-        torch.cuda.synchronize()
         validation_cuda_timing.collect_after_sync()
+        validation_wall_timing.add_ms("validation", (perf_counter() - validation_start) * 1000)
 
-        train_stage5_time_ms += train_stage_start_event.elapsed_time(train_stage_end_event)
-
-        #---------------------------------------------- 
-
-        torch.distributed.barrier()
-
-        print(f"train():Stage 1 Pre-processing Time: {train_stage1_time_ms:.3f} ms")
-        print(f"train():Stage 2 Forward Pass Time: {train_stage2_time_ms:.3f} ms")
-        print(f"train():Stage 3 Link-Pred Loss Calc Time: {train_stage3_time_ms:.3f} ms")
-        print(f"train():Stage 4 Backward Pass Time: {train_stage4_time_ms:.3f} ms")
-        print(f"train():Stage 5 Validation Time: {train_stage5_time_ms:.3f} ms")
         print(
             "train():Train Loader Wall Time: "
             f"{training_wall_timing.total_ms('PY_train_step_loader_next'):.3f} ms"
@@ -1149,135 +1114,70 @@ def train(model, train_loader, val_loader, optimizer, temperature=0.1,
         )
 
         torch.distributed.barrier()
-    
+
     return avg_loss, avg_last_100, val_losses, link_avg_loss
 
-def validate(
-    model,
-    val_loader,
-    temperature=0.1,
-    wall_timing=None,
-    cuda_timing=None,
-    contrastive_weight=0.1,
-):
-    """
-    Evaluate the same combined two-view objective used for training
+def validate(model, val_loader, wall_timing=None, cuda_timing=None):
+    """Score held-out links using neighborhoods from the training graph only.
+
+    Report the global mean link BCE, excluding padding. This is deliberately
+    separate from the combined link/contrastive training objective.
     """
     device = torch.device(torch.cuda.current_device())
     model.eval()
-    
-    total_loss = 0
-    num_batches = 0
+    encoder = model.module if isinstance(model, DDP) else model
     wall_timing = wall_timing or TimingAccumulator()
-    cuda_timing = cuda_timing or CudaEventAccumulator()
-    
+    cuda_timing = cuda_timing or CudaEventAccumulator(enabled=False)
+    totals = torch.zeros(2, dtype=torch.float64, device=device)
+    edge_type = ('customer', 'purchased', 'product')
+
     with torch.no_grad():
         with wall_timing.measure_wall("loader_iterator_init"):
-            val_loader_iter = iter(val_loader)
-            val_loader_iter2 = iter(val_loader)
-        pbar = tqdm(desc="Validation", disable=(global_rank != 0))
-
-        for batch1, batch2 in _TimedZipPairs(
-            val_loader_iter,
-            val_loader_iter2,
-            wall_timing,
-            "PY_eval_step_loader_next",
-        ):
+            iterator = iter(val_loader)
+        pbar = tqdm(desc="Held-out link validation", disable=(global_rank != 0))
+        while True:
+            with wall_timing.measure_wall("PY_eval_step_loader_next"):
+                try:
+                    batch = next(iterator)
+                except StopIteration:
+                    break
             pbar.update(1)
             with wall_timing.measure_wall("batch_prepare"):
-                batch1 = batch1.to(device)
-                batch2 = batch2.to(device)
-
+                batch = batch.to(device)
             with wall_timing.measure_wall("preprocess"):
-                x_dict1 = {
-                    'customer': batch1['customer'].x,
-                    'product': batch1['product'].x,
+                x_dict = {
+                    'customer': batch['customer'].x,
+                    'product': batch['product'].x,
                 }
-                x_dict2 = {
-                    'customer': batch2['customer'].x,
-                    'product': batch2['product'].x,
+                edge_index_dict = {
+                    edge_type: batch[edge_type].edge_index,
+                    ('product', 'rev_purchased', 'customer'):
+                        batch['product', 'rev_purchased', 'customer'].edge_index,
                 }
-
-                # Get edge indices
-                edge_index_dict1 = {
-                    ('customer', 'purchased', 'product'): batch1['customer', 'purchased', 'product'].edge_index,
-                    ('product', 'rev_purchased', 'customer'): batch1['product', 'rev_purchased', 'customer'].edge_index,
-                }
-                edge_index_dict2 = {
-                    ('customer', 'purchased', 'product'): batch2['customer', 'purchased', 'product'].edge_index,
-                    ('product', 'rev_purchased', 'customer'): batch2['product', 'rev_purchased', 'customer'].edge_index,
-                }
-            
-            # Forward pass
             with cuda_timing.measure("model_forward"):
-                z1, x_dict1_out, z2, x_dict2_out = model(
-                    x_dict1,
-                    edge_index_dict1,
-                    x_dict2,
-                    edge_index_dict2,
-                    cuda_timing=cuda_timing,
-                    timing_prefix="validation",
-                )
-
-                # Get seed node embeddings
-                batch_size1 = num_seed_nodes(batch1['product'])
-                batch_size2 = num_seed_nodes(batch2['product'])
-
-                z1_seed = z1[:batch_size1]
-                z2_seed = z2[:batch_size2]
-            
-            # Compute loss
+                # No backward pass or DDP reducer is needed during evaluation.
+                embeddings = encoder._encode(x_dict, edge_index_dict)
             with cuda_timing.measure("loss_compute"):
-                contrastive_loss = symmetric_contrastive_loss(
-                    z1_seed,
-                    z2_seed,
-                    batch1['product'].n_id[:batch_size1],
-                    batch2['product'].n_id[:batch_size2],
-                    temperature,
+                per_edge_loss = link_prediction_loss(
+                    z_src=F.normalize(embeddings['customer'], dim=-1),
+                    z_dst=F.normalize(embeddings['product'], dim=-1),
+                    edge_index=batch[edge_type].edge_label_index,
+                    num_negative_samples=3,
+                    reduction="none",
                 )
-                link_pred_loss1 = link_prediction_loss(
-                    z_src=F.normalize(x_dict1_out['customer'], dim=-1),
-                    z_dst=F.normalize(x_dict1_out['product'], dim=-1),
-                    edge_index=edge_index_dict1[('customer', 'purchased', 'product')],
-                    num_negative_samples=3
-                )
-                link_pred_loss2 = link_prediction_loss(
-                    z_src=F.normalize(x_dict2_out['customer'], dim=-1),
-                    z_dst=F.normalize(x_dict2_out['product'], dim=-1),
-                    edge_index=edge_index_dict2[('customer', 'purchased', 'product')],
-                    num_negative_samples=3
-                )
-                link_pred_loss = 0.5 * (link_pred_loss1 + link_pred_loss2)
-                link_pred_weight = 0.3
-                loss = (
-                    link_pred_weight * link_pred_loss
-                    + contrastive_weight * contrastive_loss
-                )
+                weights = batch[edge_type].edge_label.to(torch.float64)
+                totals[0] += (per_edge_loss.to(torch.float64) * weights).sum()
+                totals[1] += weights.sum()
+        pbar.close()
 
-            with wall_timing.measure_wall("loss_materialize"):
-                loss_value = loss.item()
-            total_loss += loss_value
-            num_batches += 1
-            
-            if global_rank == 0:
-                pbar.set_postfix({
-                    'val_loss': f'{loss_value:.4f}',
-                    'link_loss': f'{link_pred_loss.item():.4f}',
-                    'contrastive_loss': f'{contrastive_loss.item():.4f}',
-                })
-
-            if (args.max_test_iter is not None
-                    and num_batches >= args.max_test_iter):
-                break
-    
-    avg_val_loss = total_loss / num_batches if num_batches > 0 else 0
-    
-    # Average across all ranks
-    avg_val_loss_tensor = torch.tensor([avg_val_loss], device=device)
     with wall_timing.measure_wall("loss_all_reduce"):
-        torch.distributed.all_reduce(avg_val_loss_tensor, op=torch.distributed.ReduceOp.AVG)
-        avg_val_loss = avg_val_loss_tensor.item()
-    
+        torch.distributed.all_reduce(totals, op=torch.distributed.ReduceOp.SUM)
+    loss_sum, edge_count = totals.tolist()
+    if edge_count == 0:
+        raise ValueError("Validation evaluated no held-out edges")
+    avg_val_loss = loss_sum / edge_count
+    if global_rank == 0:
+        print(f"Held-out link BCE: {avg_val_loss:.6f} ({int(edge_count)} edges)")
     return avg_val_loss
 
 if __name__ == "__main__":
@@ -1290,14 +1190,26 @@ if __name__ == "__main__":
     parser.add_argument("--batchsize", type=int, default=1024)
     parser.add_argument("--dataset", type=str)
     parser.add_argument(
+        "--cuda-timing", action="store_true",
+        help="Record detailed CUDA event timings and report them at epoch boundaries",
+    )
+    parser.add_argument(
+        "--separate-view-features", action="store_true",
+        help="Fetch features independently for each training view",
+    )
+    parser.add_argument(
+        "--serial-feature-loading", action="store_true",
+        help="Disable Parquet shard prefetching during feature population",
+    )
+    parser.add_argument(
         "--max-train-iter",
         "--max_train_iter",
         dest="max_train_iter",
         type=int,
         default=100,
         help=(
-            "Maximum training iterations per epoch and multiplier used with "
-            "batch size to select training seed edges (default: 100)"
+            "Maximum training iterations per epoch; each rank draws this many "
+            "times batch size seed edges from the global training split (default: 100)"
         ),
     )
     parser.add_argument(
@@ -1307,8 +1219,8 @@ if __name__ == "__main__":
         type=int,
         default=50,
         help=(
-            "Maximum validation iterations per epoch and multiplier used with "
-            "batch size to select test seed edges (default: 50)"
+            "Maximum validation batches per rank; evaluate up to world size "
+            "times batch size times this limit held-out edges (default: 50)"
         ),
     )
     parser.add_argument("--sf", type=float, default=0.4)
@@ -1325,19 +1237,13 @@ if __name__ == "__main__":
         dest="round_robin_load",
         action="store_true",
         default=True,
-        help=(
-            "Use round-robin loading of graph shards. Feature tensors are "
-            "always loaded one shard at a time (default: True)"
-        ),
+        help="Use round-robin loading of graph shards (default)",
     )
     parser.add_argument(
         "--no-round-robin-load",
         dest="round_robin_load",
         action="store_false",
-        help=(
-            "Load graph shards concurrently. Feature tensors remain serialized "
-            "one shard at a time"
-        ),
+        help="Load graph shards concurrently",
     )
     parser.add_argument(
         "--feature-storage-location",
@@ -1358,6 +1264,12 @@ if __name__ == "__main__":
             "access; group uses cooperative portal put_group/get_group access "
             "(default: span)"
         ),
+    )
+    parser.add_argument(
+        "--layer-aggregation",
+        choices=("last", "jk-concat"),
+        default="last",
+        help="Use the final GNN layer or concatenate all layer outputs (default: last)",
     )
     parser.add_argument(
         "--num-neighbors",
@@ -1385,6 +1297,9 @@ if __name__ == "__main__":
         parser.error("--temp must be positive")
     if args.contrastive_weight <= 0:
         parser.error("--contrastive-weight must be positive")
+    for name in ("epochs", "batchsize", "max_train_iter", "max_test_iter"):
+        if getattr(args, name) <= 0:
+            parser.error(f"--{name.replace('_', '-')} must be positive")
 
     local_rank = int(os.environ["LOCAL_RANK"])
     torch.cuda.set_device(local_rank)
@@ -1550,6 +1465,7 @@ if __name__ == "__main__":
             hidden_channels=n_channels,
             out_channels=n_channels,
             num_layers=len(num_neighbors),
+            layer_aggregation=args.layer_aggregation,
             metadata=metadata,
             product_feature_dim=feature_dims["product"],
             customer_feature_dim=feature_dims["customer"],
@@ -1563,6 +1479,7 @@ if __name__ == "__main__":
             weight_decay=1e-4  # Increase regularization for long training
         )
         if global_rank == 0:
+            print(f"Layer aggregation: {args.layer_aggregation}")
             print(model)
 
         start_epoch = 0
@@ -1589,6 +1506,7 @@ if __name__ == "__main__":
             train_loader=train_loader,
             val_loader=val_loader,
             optimizer=optimizer,
+            feature_store=feature_store,
             temperature=args.temp,
             num_epochs=num_epochs,
             min_prev_losses = min_loss,

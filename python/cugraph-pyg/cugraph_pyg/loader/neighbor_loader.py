@@ -24,6 +24,10 @@ class NeighborLoader(NodeLoader):
 
     Node loader that implements the neighbor sampling
     algorithm used in GraphSAGE.
+
+    Use :meth:`iter_without_features` to sample neighbors and defer node and
+    edge feature lookup. For example, an application can combine the node IDs
+    from two independently sampled batches before fetching their features.
     """
 
     def __init__(

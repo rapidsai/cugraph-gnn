@@ -15,6 +15,49 @@ from pylibwholegraph.torch.tensor import (
 torch = pytest.importorskip("torch")
 
 
+@pytest.mark.parametrize("cooperative", [False, True])
+def test_create_nvme_tensor_reaches_binding(monkeypatch, cooperative):
+    from types import SimpleNamespace
+
+    import pylibwholegraph.torch.tensor as tensor_module
+
+    binding = tensor_module.wmb
+    comm = SimpleNamespace(wmb_comm=object())
+    partition = [2, 2]
+    native_handle = object()
+    calls = []
+
+    def create_native(*args):
+        calls.append(args)
+        return native_handle
+
+    # Exercise the public Python factory and real location/dtype conversion,
+    # stopping before allocation so no CUDA or SCADA service is required.
+    monkeypatch.setattr(binding, "create_wholememory_tensor", create_native)
+    monkeypatch.setattr(tensor_module, "WholeMemoryTensor", lambda handle: handle)
+    result = tensor_module.create_wholememory_tensor(
+        comm,
+        "distributed",
+        "nvme",
+        [4, 1024],
+        torch.float32,
+        strides=None,
+        tensor_entry_partition=partition,
+        cooperative=cooperative,
+        gpu_process_id=1,
+    )
+
+    assert result is native_handle
+    assert len(calls) == 1
+    _, native_comm, memory_type, location, entries, group_access, gpu_id = calls[0]
+    assert native_comm is comm.wmb_comm
+    assert memory_type == binding.WholeMemoryMemoryType.MtDistributed
+    assert location == binding.WholeMemoryMemoryLocation.MlNvme
+    assert entries is partition
+    assert group_access is cooperative
+    assert gpu_id == 1
+
+
 def _collect_parquet_tensors(*args, **kwargs):
     """Materialize tiny test inputs; production code consumes these lazily."""
     return torch.cat(list(_iter_parquet_tensors(*args, **kwargs)))
