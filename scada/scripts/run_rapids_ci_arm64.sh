@@ -444,15 +444,12 @@ inside_container() {
     done
   fi
 
-  # The default dependency set is also the interactive development
-  # environment. Verify its principal RAPIDS and GNN runtime dependencies,
-  # not only the packages built from this checkout.
+  # Check the runtime dependencies that the "all" environment declares.
   if [[ "$file_key" == "all" ]]; then
     smoke_modules+=(
       "cupy"
       "cudf"
-      "cugraph"
-      "cuml"
+      "pylibcugraph"
       "torch"
       "torch_geometric"
     )
