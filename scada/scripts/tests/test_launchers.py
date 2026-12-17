@@ -168,7 +168,11 @@ cmake() { printf 'cmake fixture\\n'; }
 ninja() { :; }
 python() {
   if [[ "$1" == -c ]]; then printf '3.14.0\\n';
-  elif [[ "$1" == - ]]; then cat >/dev/null; fi
+  elif [[ "$1" == - ]]; then
+    shift
+    printf 'smoke %s\\n' "$*" >> "$MOCK_ACTION_LOG"
+    cat >/dev/null
+  fi
 }
 inside_container "$@"
 ''')
@@ -186,6 +190,12 @@ inside_container "$@"
         initial = self.actions.read_text()
         self.assertIn("generator", initial)
         self.assertIn("build libwholegraph", initial)
+        if not fail:
+            smoke = next(line.split()[1:] for line in initial.splitlines()
+                         if line.startswith("smoke "))
+            self.assertIn("pylibcugraph", smoke)
+            self.assertNotIn("cugraph", smoke)
+            self.assertNotIn("cuml", smoke)
         self.assertTrue((self.root / "state/environment-ready").exists())
         self.assertEqual((self.root / "state/build-complete").exists(), not fail)
         self.actions.write_text("")
