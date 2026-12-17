@@ -46,12 +46,16 @@ class TimingAccumulator:
 class CudaEventAccumulator:
     """Record component CUDA events and resolve them after an existing sync."""
 
-    def __init__(self):
+    def __init__(self, enabled=True):
         self._pending = []
         self._totals = TimingAccumulator()
+        self.enabled = enabled
 
     @contextmanager
     def measure(self, component):
+        if not self.enabled:
+            yield
+            return
         start = torch.cuda.Event(enable_timing=True)
         end = torch.cuda.Event(enable_timing=True)
         start.record()

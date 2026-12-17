@@ -165,6 +165,22 @@ class NodeLoader:
         self.__drop_last = drop_last
 
     def __iter__(self):
+        return self._iter_batches(load_features=True)
+
+    def iter_without_features(self):
+        """Iterate over sampled batches without fetching node or edge features.
+
+        Return the same kind of PyG batch as regular iteration: ``Data`` for
+        homogeneous graphs or ``HeteroData`` for heterogeneous graphs. Batches
+        include local edge indices, global node and edge IDs, and sampler
+        metadata. Use ``n_id`` to fetch features in the batch's node order.
+
+        Each call starts a fresh sampler iteration. In distributed runs all
+        ranks must create and advance their iterators in the same order.
+        """
+        return self._iter_batches(load_features=False)
+
+    def _iter_batches(self, load_features):
         if self.__shuffle:
             perm = torch.randperm(self.__input_data.node.numel())
         else:
@@ -196,6 +212,7 @@ class NodeLoader:
                 else self.__input_end_time[perm],
                 random_state=generate_seed(),
             ),
+            load_features=load_features,
         )
 
     def __len__(self):

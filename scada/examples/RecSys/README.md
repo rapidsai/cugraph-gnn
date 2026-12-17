@@ -407,6 +407,66 @@ ls "${WORKSPACE}/dataset/product_features"
 The small node and edge counts above are for a functional test. Increase them
 for scale experiments, but keep both feature dimensions at 1024.
 
+Dataset generation requires an empty `${WORKSPACE}/dataset` directory. If it
+already contains data, the generator fails on every rank before writing any
+shards. Choose a new `WORKSPACE` when generating a different dataset; existing
+files are preserved.
+
+The generator runs on CPUs and assigns individual Parquet files to workers.
+Its feature writer defaults to 64 MiB of uncompressed data per row group and
+uses Snappy with dictionary encoding disabled. Use `--feature-row-group-mib`
+to tune conversion memory, `--feature-dictionary` to compare encoding choices,
+and `--profile` to print timings and peak RSS for each worker. See the
+[data generation report](DATA_GENERATION_REPORT.md) for implementation details
+and benchmark results.
+
+Training neighborhoods contain training edges only. Validation samples those
+same training neighborhoods around explicit test customer–product pairs and
+prints `Held-out link BCE`. This is a separate link prediction metric, so its
+value is not directly comparable to the combined link/contrastive training loss
+or the previous validation output. Input train and test splits should contain
+disjoint customer–product pairs; the example does not deduplicate overlapping
+pairs in supplied datasets.
+
+`--max-test-iter` limits each rank to that many validation batches. Each selected
+test edge contributes once to the global edge-weighted mean. Partial batches
+are retained; workers with fewer edges use zero-weight padding to keep
+distributed calls aligned. Globally empty training or test splits are errors.
+Workers with no input shards draw training seeds from the global training
+matrix and receive their share of held-out evaluation edges.
+
+The encoder defaults to `--layer-aggregation last`, which uses the final
+normalized GNN layer for customer and product embeddings. Use
+`--layer-aggregation jk-concat` to concatenate the outputs of all GNN layers
+for comparison or to load weights trained with the previous encoder. For
+multiple GNN layers, the two modes have different projection input widths.
+
+Training normally gathers shared features once for each pair of independently
+sampled views. Use `--separate-view-features` to compare the original per-view
+gathers. Enable `--cuda-timing` for detailed event measurements reported at
+epoch boundaries. The default run reports training steps per second and loss
+metrics at the end of each epoch. Validation scores held-out links directly
+from the encoder output.
+
+Feature population can decode the next shard on a separate stream while the
+current shard scatters. This allows up to two staged shards per rank. Use
+`--serial-feature-loading` when GPU memory is tight or for a comparison run.
+The cuDF fallback decoder uses serial loading.
+
+CPU-only regression checks can run without the GPU dependencies:
+
+```bash
+python3 -m unittest discover -s scada/examples/RecSys/tests -v
+```
+
+Run this command from the repository root. These checks cover partitioning,
+dataset preservation, loader setup, and validation aggregation using protocol
+doubles. They do not replace a multi-GPU application run. For a small GPU smoke
+test, generate a fresh dataset with two shards, seven test edges, 32 products,
+and 64 customers; run four workers with batch size 64 and two training
+iterations. This exercises workers without shards, partial validation batches,
+and zero-weight padding.
+
 Note: For examples listed in this README, users can change the number of GPUs being used by assigning CUDA_VISIBLE_DEVICES to the selected host GPU IDs
 and then setting the --nproc-per-node to the number of selected GPUs, using one process per GPU. Currently, all applications run only on one node (--nnodes=1). For example, when using only two GPUs: 0 and 2: set CUDA_VISIBLE_DEVICES=0,2; --nproc-per-node=2; and --nnodes=1.
 

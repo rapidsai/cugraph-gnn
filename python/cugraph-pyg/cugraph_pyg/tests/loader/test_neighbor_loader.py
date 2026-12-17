@@ -48,6 +48,69 @@ def test_neighbor_loader(single_pytorch_worker, karate):
 
 @pytest.mark.skipif(isinstance(torch, MissingModule), reason="torch not available")
 @pytest.mark.sg
+@pytest.mark.parametrize(
+    ("heterogeneous", "compression"), [(False, "CSR"), (False, "COO"), (True, "COO")]
+)
+def test_neighbor_loader_iter_without_features(
+    single_pytorch_worker, monkeypatch, heterogeneous, compression
+):
+    edge_type = (
+        ("customer", "purchased", "product")
+        if heterogeneous
+        else ("person", "knows", "person")
+    )
+    src_type, _, dst_type = edge_type
+    # Two destination nodes and three edges give three offsets in a compressed
+    # batch. This exercises the case where the offset count equals the edge count.
+    edges = torch.tensor([[2, 3, 4], [0, 0, 1]], device="cuda")
+    graph_store = GraphStore()
+    graph_store.put_edge_index(edges, edge_type, "coo", False, (5, 5))
+    feature_store = FeatureStore()
+    for node_type in dict.fromkeys((src_type, dst_type)):
+        feature_store[node_type, "feat", None] = torch.arange(10).reshape(5, 2)
+
+    seeds = torch.tensor([0, 1])
+    loader = NeighborLoader(
+        (feature_store, graph_store),
+        num_neighbors={edge_type: [2]} if heterogeneous else [2],
+        input_nodes=(dst_type, seeds) if heterogeneous else seeds,
+        compression=compression,
+        batch_size=2,
+    )
+
+    def unexpected_feature_lookup(*args, **kwargs):
+        pytest.fail("Topology-only iteration accessed the feature store")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(feature_store, "get_all_tensor_attrs", unexpected_feature_lookup)
+        patch.setattr(feature_store, "multi_get_tensor", unexpected_feature_lookup)
+        patch.setattr(feature_store, "get_tensor", unexpected_feature_lookup)
+        (batch,) = list(loader.iter_without_features())
+
+    if heterogeneous:
+        assert isinstance(batch, torch_geometric.data.HeteroData)
+        src, dst, sampled_edges = batch[src_type], batch[dst_type], batch[edge_type]
+    else:
+        assert isinstance(batch, torch_geometric.data.Data)
+        src = dst = sampled_edges = batch
+    assert "feat" not in src and "feat" not in dst
+    assert src.num_nodes == src.n_id.numel()
+    assert dst.num_nodes == dst.n_id.numel()
+    assert dst.batch_size == 2
+    assert dst.input_id.cpu().tolist() == [0, 1]
+    assert sampled_edges.num_sampled_edges.tolist() == [3]
+    row, col = sampled_edges.edge_index.cpu()
+    global_edges = torch.stack((src.n_id.cpu()[row], dst.n_id.cpu()[col]))
+    torch.testing.assert_close(global_edges, edges.cpu()[:, sampled_edges.e_id.cpu()])
+
+    # The same loader should fetch features again when used as a normal iterator.
+    full_batch = next(iter(loader))
+    full_dst = full_batch[dst_type] if heterogeneous else full_batch
+    assert "feat" in full_dst
+
+
+@pytest.mark.skipif(isinstance(torch, MissingModule), reason="torch not available")
+@pytest.mark.sg
 def test_neighbor_loader_len(single_pytorch_worker):
     src = torch.tensor([1, 2, 3, 4])
     dst = torch.tensor([0, 1, 2, 3])

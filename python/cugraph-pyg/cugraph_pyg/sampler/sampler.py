@@ -32,6 +32,8 @@ class SampleIterator:
                 "torch_geometric.sampler.SamplerOutput",
             ]
         ],
+        *,
+        load_features: bool = True,
     ):
         """
         Constructs a new SampleIterator
@@ -44,49 +46,32 @@ class SampleIterator:
         output_iter: Iterator[Union["torch_geometric.sampler.HeteroSamplerOutput",
         "torch_geometric.sampler.SamplerOutput"]]
             An iterator over outputted sampling results.
+        load_features: bool
+            Fetch sampled features, or return topology, IDs, and sampler
+            metadata alone.
         """
         self.__feature_store, self.__graph_store = data
         self.__output_iter = output_iter
+        self.__load_features = load_features
 
     def __next__(self):
         next_sample = next(self.__output_iter)
         if isinstance(next_sample, torch_geometric.sampler.SamplerOutput):
-            sz = next_sample.edge.numel()
-            if sz == next_sample.col.numel() and (
-                next_sample.node.numel() > next_sample.col[-1]
-            ):
-                # This will only trigger on very small batches and will have minimal
-                # performance impact.  If COO output is removed, then this condition
-                # can be avoided.
-                col = next_sample.col
-            else:
-                col = torch_geometric.edge_index.ptr2index(
-                    next_sample.col, next_sample.edge.numel()
+            if self.__load_features:
+                data = filter_cugraph_pyg_store(
+                    self.__feature_store,
+                    self.__graph_store,
+                    next_sample.node,
+                    next_sample.row,
+                    next_sample.col,
+                    next_sample.edge,
+                    None,
                 )
-
-            data = filter_cugraph_pyg_store(
-                self.__feature_store,
-                self.__graph_store,
-                next_sample.node,
-                next_sample.row,
-                col,
-                next_sample.edge,
-                None,
-            )
-
-            """
-            # TODO Re-enable this once PyG resolves
-            # the issue with edge features (9566)
-            data = torch_geometric.loader.utils.filter_custom_store(
-                self.__feature_store,
-                self.__graph_store,
-                next_sample.node,
-                next_sample.row,
-                col,
-                next_sample.edge,
-                None,
-            )
-            """
+            else:
+                data = torch_geometric.data.Data(
+                    edge_index=torch.stack((next_sample.row, next_sample.col)),
+                    num_nodes=next_sample.node.numel(),
+                )
 
             if "n_id" not in data:
                 data.n_id = next_sample.node
@@ -121,15 +106,22 @@ class SampleIterator:
                 else:
                     col[edge_type] = torch_geometric.edge_index.ptr2index(col_idx, sz)
 
-            data = torch_geometric.loader.utils.filter_custom_hetero_store(
-                self.__feature_store,
-                self.__graph_store,
-                next_sample.node,
-                next_sample.row,
-                col,
-                next_sample.edge,
-                None,
-            )
+            if self.__load_features:
+                data = torch_geometric.loader.utils.filter_custom_hetero_store(
+                    self.__feature_store,
+                    self.__graph_store,
+                    next_sample.node,
+                    next_sample.row,
+                    col,
+                    next_sample.edge,
+                    None,
+                )
+            else:
+                data = torch_geometric.data.HeteroData()
+                for node_type, ids in next_sample.node.items():
+                    data[node_type].num_nodes = ids.numel()
+                for edge_type, row in next_sample.row.items():
+                    data[edge_type].edge_index = torch.stack((row, col[edge_type]))
 
             for key, node in next_sample.node.items():
                 if "n_id" not in data[key]:
@@ -631,7 +623,9 @@ class HomogeneousSampleReader(SampleReader):
         return torch_geometric.sampler.SamplerOutput(
             node=renumber_map.cpu(),
             row=minors,
-            col=major_offsets,
+            # The raw format is known here. Offset and edge counts can match
+            # in small batches, so their lengths cannot identify compression.
+            col=torch_geometric.edge_index.ptr2index(major_offsets, minors.numel()),
             edge=edge_id.cpu(),
             batch=renumber_map[:num_seeds],
             num_sampled_nodes=num_sampled_nodes.cpu(),

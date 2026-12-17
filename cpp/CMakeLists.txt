@@ -142,12 +142,10 @@ endif()
 # SCADA Package installation
 # ##################################################################################################
 
-# Check for system-installed SCADA packages first (from dpkg), then GitLab
-# Priority: 1) System packages (dpkg)  2) GitLab fetch via CPM
+# Prefer an installed SCADA package, then fetch the client from GitHub via CPM.
 
 if(BUILD_WITH_SCADA)
 
-    message(STATUS "Fetching SCADA system headers from the public Github repository")
     # Conda compiler sysroots do not necessarily search the host's Linux UAPI
     # headers. SCADA needs linux/udmabuf.h both for its configure-time check and
     # while compiling, but adding all of /usr/include breaks CCCL's include_next
@@ -198,14 +196,14 @@ if(BUILD_WITH_SCADA)
     endif()
     set(SCADA_SWAP_TARGET SCADA::swap)
              
-    set(SCADA_ISOLATED_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_scada_includes")
-    file(MAKE_DIRECTORY "${SCADA_ISOLATED_INCLUDE_DIR}")
-    file(CREATE_LINK "/usr/include/scada" "${SCADA_ISOLATED_INCLUDE_DIR}/scada" SYMBOLIC COPY_ON_ERROR)
-    file(CREATE_LINK "/usr/include/gdakis" "${SCADA_ISOLATED_INCLUDE_DIR}/gdakis" SYMBOLIC COPY_ON_ERROR)
-    file(CREATE_LINK "/usr/include/psa" "${SCADA_ISOLATED_INCLUDE_DIR}/psa" SYMBOLIC COPY_ON_ERROR)
-             
-    message(STATUS "SCADA includes isolated at: ${SCADA_ISOLATED_INCLUDE_DIR}")
-    set(WHOLEGRAPH_SCADA_NVRTC_SCADA_INCLUDE_DIR "${SCADA_ISOLATED_INCLUDE_DIR}")
+    # Compile with the selected target's headers. For NVRTC, merge the SCADA header
+    # namespaces from that same target and its dependencies into the embedding tree.
+    if(WHOLEGRAPH_SCADA_NVRTC)
+      include(./cmake/scada_nvrtc_headers.cmake)
+      wholegraph_prepare_scada_nvrtc_headers(
+        ${SCADA_SWAP_TARGET} WHOLEGRAPH_SCADA_NVRTC_SCADA_INCLUDE_DIR
+      )
+    endif()
 
 endif()
 
@@ -252,7 +250,6 @@ add_library(wholegraph::wholegraph ALIAS wholegraph)
 target_sources(wholegraph PRIVATE ${WHOLEGRAPH_SOURCES})
 
 if(BUILD_WITH_SCADA)
-	target_include_directories(wholegraph PRIVATE "${SCADA_ISOLATED_INCLUDE_DIR}")
 	if(WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
 		target_compile_definitions(wholegraph PRIVATE WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
 	endif()
@@ -301,8 +298,6 @@ target_link_libraries(
   PRIVATE ${SCADA_SWAP_TARGET}
   PRIVATE NCCL::NCCL rmm::rmm
 )
-
-target_link_libraries(wholegraph PRIVATE /usr/lib/libscada-core.a)
 
 else()
 target_link_libraries(

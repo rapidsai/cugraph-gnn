@@ -12,7 +12,7 @@
 
 set -Eeuo pipefail
 
-readonly RAPIDS_SMOKE_DEFAULT_IMAGE="rapidsai/ci-conda:26.10-cuda13.3.0-ubuntu26.04-py3.14"
+readonly RAPIDS_SMOKE_DEFAULT_IMAGE="rapidsai/ci-conda:27.02-cuda13.3.0-ubuntu26.04-py3.14"
 readonly RAPIDS_SMOKE_DEFAULT_MATRIX="cuda=13.3;arch=x86_64;py=3.14;require_gpu=true"
 readonly RAPIDS_SMOKE_DEFAULT_FILE_KEY="all"
 readonly RAPIDS_SMOKE_DEFAULT_ENV_NAME="cugraph_gnn_build"
@@ -21,7 +21,7 @@ readonly RAPIDS_SMOKE_DEFAULT_CONTAINER_NAME="wm_dev_scada_cugraph_gnn"
 usage() {
   cat <<'EOF'
 Usage:
-  run_rapids_ci_x86.sh --dependencies FILE [options]
+  run_rapids_ci_x86.sh --dependencies FILE --appl-dataset-dir DIR [options]
 
 Required:
   -d, --dependencies FILE   RAPIDS dependency-generator YAML file.
@@ -88,6 +88,8 @@ Notes:
   * The launcher requires the SCADA/MPS/library/dataset source paths from the
     supplied GB200 docker example to exist on the host.
   * On failure, the script opens an interactive shell in the failed container.
+  * Once the environment is ready, restarting the retained container opens
+    that environment without recreating it or rerunning the build.
   * The named container is retained after exit. Re-enter it with
     'docker start -ai wm_dev_scada_cugraph_gnn', or remove it with
     'docker rm wm_dev_scada_cugraph_gnn'.
@@ -107,6 +109,20 @@ require_command() {
   command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"
 }
 
+configure_inside_build_environment() {
+  export PREFIX="$CONDA_PREFIX"
+  export CMAKE_GENERATOR="${CMAKE_GENERATOR:-Ninja}"
+  export PARALLEL_LEVEL="${PARALLEL_LEVEL:-$(nproc)}"
+  # Use the mounted toolkit for CMake, Python extension builds, and shell tools.
+  export CUDA_HOME="${RAPIDS_CUDA_ROOT:?missing RAPIDS_CUDA_ROOT}"
+  export CUDA_PATH="$CUDA_HOME"
+  export CUDAToolkit_ROOT="$CUDA_HOME"
+  export CUDACXX="$CUDA_HOME/bin/nvcc"
+  export PATH="$CUDA_HOME/bin:$PATH"
+  # Local source installs use unsuffixed RAPIDS package names.
+  export RAPIDS_MATRIX_ENTRY="${RAPIDS_MATRIX_ENTRY:-cuda_suffixed=false;use_cuda_wheels=true}"
+}
+
 prepare_inside_shell_rc() {
   local shell_rc=$1
 
@@ -122,6 +138,8 @@ prepare_inside_shell_rc() {
     printf '%s\n' '  eval "$(/opt/conda/bin/mamba shell hook -s bash)"'
     printf '%s\n' 'fi'
     printf '%s\n' 'conda activate "${RAPIDS_ENV_NAME}"'
+    declare -f configure_inside_build_environment
+    printf '%s\n' 'configure_inside_build_environment'
   } >"$shell_rc"
 }
 
@@ -158,6 +176,7 @@ inside_container() {
     matrix+=";scada_nvrtc=true"  # NVRTC and nvJitLink for the NVRTC build (dependencies.yaml)
   fi
   local env_name=${RAPIDS_ENV_NAME:?missing RAPIDS_ENV_NAME}
+  local state_dir=/var/lib/rapids-smoke
   local extra_dependencies_csv=${RAPIDS_EXTRA_DEPENDENCIES:-}
   local -a build_args=("$@")
   local -a extra_dependencies=()
@@ -211,6 +230,22 @@ inside_container() {
   fi
   if [[ ! -r ./dependencies.yaml ]]; then
     inside_die "The mounted dependency file is not readable"
+  fi
+
+  if [[ -f "$state_dir/environment-ready" ]]; then
+    log "Reuse existing build environment: ${env_name}"
+    set +u
+    conda activate "$env_name"
+    set -u
+    configure_inside_build_environment
+    if [[ "${KEEP_SHELL:-1}" == "1" ]]; then
+      local shell_rc=/tmp/rapids-smoke-shell.bashrc
+      prepare_inside_shell_rc "$shell_rc"
+      exec bash --noprofile --rcfile "$shell_rc" -i
+    fi
+    [[ -f "$state_dir/build-complete" ]] ||
+      inside_die "The environment is ready, but the previous build did not pass."
+    return 0
   fi
 
   inside_require_command rapids-dependency-file-generator
@@ -342,16 +377,9 @@ inside_container() {
     inside_die "Dependency matrix requested Python ${expected_python}, but the environment resolved Python ${actual_python}"
   fi
 
-  export PREFIX="$CONDA_PREFIX"
-  export CMAKE_GENERATOR="${CMAKE_GENERATOR:-Ninja}"
-  export PARALLEL_LEVEL="${PARALLEL_LEVEL:-$(nproc)}"
-  export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
-
-  # build.sh passes rapidsai.disable-cuda=true for local source installs. That
-  # prevents rapids-build-backend from adding a `cuda` selector, so the
-  # pyproject's wheel-oriented cuda_suffixed=true matrix cannot match. Select
-  # the unsuffixed dependency entries used by local/conda source builds.
-  export RAPIDS_MATRIX_ENTRY="${RAPIDS_MATRIX_ENTRY:-cuda_suffixed=false;use_cuda_wheels=true}"
+  configure_inside_build_environment
+  mkdir -p "$state_dir"
+  touch "$state_dir/environment-ready"
 
   log "Activated build environment"
   printf 'CONDA_PREFIX=%s\n' "$CONDA_PREFIX"
@@ -468,6 +496,7 @@ if "torch" in modules:
 print(f"basic import smoke test passed ({len(modules)} Python modules)")
 PY
 
+  touch "$state_dir/build-complete"
   log "Build and smoke test passed"
   if [[ "${KEEP_SHELL:-1}" == "1" ]]; then
     local shell_rc=/tmp/rapids-smoke-shell.bashrc
@@ -538,10 +567,14 @@ host_main() {
         build_args+=("$2")
         shift 2
         ;;
-      --appl-dataset-dir)
+      -a|--appl-dataset-dir)
         (($# >= 2)) || die "$1 requires a value"
         appl_dataset_dir=$2
         shift 2
+        ;;
+      --appl-dataset-dir=*)
+        appl_dataset_dir=${1#*=}
+        shift
         ;;
       --extra-dependencies|--extra-deps)
         (($# >= 2)) || die "$1 requires a value"
@@ -592,6 +625,7 @@ host_main() {
   done
 
   [[ -n "$dependency_file" ]] || die "--dependencies is required"
+  [[ -n "$appl_dataset_dir" ]] || die "--appl-dataset-dir is required"
 
   # Keep dependency generation aligned with the selected image.
   if [[ "$image" =~ cuda([0-9]+\.[0-9]+)\.[0-9]+.*-py([0-9]+\.[0-9]+) ]]; then
@@ -614,6 +648,8 @@ host_main() {
 
   repo_dir=$(realpath -e "$repo_dir")
   dependency_file=$(realpath -e "$dependency_file")
+  [[ -d "$appl_dataset_dir" ]] || die "Dataset directory does not exist: $appl_dataset_dir"
+  appl_dataset_dir=$(realpath -e "$appl_dataset_dir")
   local script_path
   script_path=$(realpath -e "${BASH_SOURCE[0]}")
 
@@ -642,6 +678,7 @@ host_main() {
     cuda_root=$(realpath -e "${cuda_roots[-1]}")
   fi
   [[ -d "$cuda_root" ]] || die "CUDA root is not a directory: $cuda_root"
+  [[ -x "$cuda_root/bin/nvcc" ]] || die "CUDA compiler does not exist: $cuda_root/bin/nvcc"
 
   if [[ -n "$nsys_root" ]]; then
     nsys_root=$(realpath -e "$nsys_root")
@@ -711,18 +748,11 @@ host_main() {
     die "Container '$container_name' already exists. Use 'docker start -ai $container_name' to re-enter it or 'docker rm $container_name' before launching a new build."
   fi
 
-  local host_platform
+  local host_platform=linux/amd64
   if ((pull_image)); then
     log "Pull RAPIDS CI image"
-    if [[ host_name=='x86_64' ]]; then 
-            host_platform='linux/amd64'
-    else
-	log "Architecture Mismatch. Exiting"
-	exit 2
-    fi
-  fi                        
-                              
-  docker pull --platform "$host_platform"  "$image"
+    docker pull --platform "$host_platform" "$image"
+  fi
 
   local -a docker_args=(
     -it
@@ -748,7 +778,7 @@ host_main() {
     --volume /usr/lib/libgdakis-umem.a:/usr/lib/libgdakis-umem.a:ro
     --volume /usr/lib/libscada-core.a:/usr/lib/libscada-core.a:ro
     --volume "${cuda_root}:${cuda_root}:ro"
-    --volume ${appl_dataset_dir}:/datasets
+    --volume "${appl_dataset_dir}:/datasets"
     --mount "type=bind,src=${script_path},dst=/opt/run_rapids_ci_x86.sh,readonly"
     --env "KEEP_SHELL=${keep_shell}"
     --env "RAPIDS_CI_IMAGE=${image}"
@@ -756,6 +786,7 @@ host_main() {
     --env "RAPIDS_FILE_KEY=${file_key}"
     --env "RAPIDS_MATRIX=${matrix}"
     --env "RAPIDS_ENV_NAME=${env_name}"
+    --env "RAPIDS_CUDA_ROOT=${cuda_root}"
     --env "RAPIDS_EXTRA_DEPENDENCIES=${extra_dependencies_csv}"
     --env "WHOLEGRAPH_SCADA_NVRTC=1"
     --env "NSYS_BIN=${nsys_bin}"

@@ -1867,7 +1867,7 @@ cdef extern from "wholememory/wholememory_op.h":
                                                       wholememory_tensor_t indices_tensor,
                                                       wholememory_tensor_t wholememory_tensor,
                                                       wholememory_env_func_t * p_env_fns,
-                                                      void * stream)
+                                                      void * stream) nogil
     cdef wholememory_error_code_t wholememory_env_test_op(wholememory_tensor_t input_tensor,
                                                           wholememory_tensor_t output_fixed_tensor,
                                                           void *output_variable_device_tensor_handle,
@@ -1894,11 +1894,16 @@ cpdef void wholememory_scatter_op(WrappedLocalTensor input_tensor,
                                   PyWholeMemoryTensor wholememory_tensor,
                                   int64_t p_env_fns_int,
                                   int64_t stream_int):
-    check_wholememory_error_code(wholememory_scatter(<wholememory_tensor_t> <int64_t> input_tensor.get_c_handle(),
-                                                     <wholememory_tensor_t> <int64_t> indices_tensor.get_c_handle(),
-                                                     <wholememory_tensor_t> <int64_t> wholememory_tensor.get_c_handle(),
-                                                     <wholememory_env_func_t *> p_env_fns_int,
-                                                     <void *> stream_int))
+    cdef wholememory_tensor_t input_handle = <wholememory_tensor_t> <int64_t> input_tensor.get_c_handle()
+    cdef wholememory_tensor_t indices_handle = <wholememory_tensor_t> <int64_t> indices_tensor.get_c_handle()
+    cdef wholememory_tensor_t output_handle = <wholememory_tensor_t> <int64_t> wholememory_tensor.get_c_handle()
+    cdef wholememory_error_code_t status
+    # A Parquet producer thread can prepare the next shard during native scatter.
+    # Python environment callbacks acquire the GIL in their Cython wrappers.
+    with nogil:
+        status = wholememory_scatter(input_handle, indices_handle, output_handle,
+                                     <wholememory_env_func_t *> p_env_fns_int, <void *> stream_int)
+    check_wholememory_error_code(status)
 
 cpdef void wholememory_env_test_cython_op(WrappedLocalTensor input,
                                           WrappedLocalTensor output,
