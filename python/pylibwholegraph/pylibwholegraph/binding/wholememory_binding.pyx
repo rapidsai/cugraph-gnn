@@ -873,8 +873,8 @@ def create_embedding(PyWholeMemoryTensorDescription tensor_desc,
                      cython.size_t[:] embedding_entry_partition,
                      int user_defined_sms,
                      int round_robin_size,
-                     bool cooperative,
-                     int gpu_process_id):
+                     bool cooperative= False,
+                     int gpu_process_id=-1):
     wm_embedding = PyWholeMemoryEmbedding()
     wm_embedding.create_embedding(tensor_desc,
                                   comm,
@@ -1239,7 +1239,7 @@ cdef class PyWholeMemoryFlattenDlpack:
         elif self.data_type == DtFloat or self.data_type == DtDouble \
                 or self.data_type == DtHalf:
             dtype.code = <uint8_t> kDLFloat
-        elif self.data_type == DtHalf:
+        elif self.data_type == DtBF16:
             dtype.code = <uint8_t> kDLBfloat
         else:
             raise ValueError('Invalid data_type')

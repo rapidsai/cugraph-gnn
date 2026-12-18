@@ -327,8 +327,8 @@ __global__ void kern_write_to_portal(DataT* device_ptr, size_t device_ele_num,Po
      buffer_entry_count = suggested_buffer_size / entry_size;
      buffer_size        = buffer_entry_count * entry_size;
    }
-   std::vector<float> file_read_buffer(buffer_size / sizeof(float));
-   thrust::device_vector<float> device_buffer(buffer_size / sizeof(float));
+   std::vector<float> file_read_buffer((buffer_size / sizeof(float))+1);
+   thrust::device_vector<float> device_buffer((buffer_size / sizeof(float))+1);
  
    size_t local_entry_memory_start_index = local_offset / memory_entry_stride;
    size_t local_entry_file_start_index =
