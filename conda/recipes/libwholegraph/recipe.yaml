@@ -37,7 +37,7 @@ outputs:
           - AWS_SESSION_TOKEN
           - SCCACHE_DIST_AUTH_TOKEN
         env:
-	  WHOLEGRAPH_SCADA_NVRTC: ${{ env.get("WHOLEGRAPH_SCADA_NVRTC", default="1") }}
+          WHOLEGRAPH_SCADA_NVRTC: ${{ env.get("WHOLEGRAPH_SCADA_NVRTC", default="1") }}
           CMAKE_C_COMPILER_LAUNCHER: ${{ env.get("CMAKE_C_COMPILER_LAUNCHER") }}
           CMAKE_CUDA_COMPILER_LAUNCHER: ${{ env.get("CMAKE_CUDA_COMPILER_LAUNCHER") }}
           CMAKE_CXX_COMPILER_LAUNCHER: ${{ env.get("CMAKE_CXX_COMPILER_LAUNCHER") }}
@@ -146,7 +146,7 @@ outputs:
         - cuda-version =${{ cuda_version }}
         - ${{ pin_subpackage('libwholegraph', exact=True) }}
         - cuda-driver-dev
-	- if: env.get("WHOLEGRAPH_SCADA_NVRTC", default="") == "1"
+        - if: env.get("WHOLEGRAPH_SCADA_NVRTC", default="") == "1"
           then:
             - cuda-nvrtc-dev
             - libnvjitlink-dev
