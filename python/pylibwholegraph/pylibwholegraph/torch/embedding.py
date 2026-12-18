@@ -489,8 +489,8 @@ def create_embedding(
             embedding_entry_partition=embedding_entry_partition,
             user_defined_sms=gather_sms,
             round_robin_size=round_robin_size,
-            cooperative,
-            gpu_process_id,
+            cooperative=cooperative,
+            gpu_process_id=gpu_process_id,
         ),
         cache_policy,
     )
