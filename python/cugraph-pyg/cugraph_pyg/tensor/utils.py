@@ -122,8 +122,6 @@ def create_wg_dist_tensor_from_files(
     file_format: str = "auto",
     last_dim_size: Union[int, None] = None,
     fail_on_dtype_mismatch: bool = False,
-    cooperative: bool = False,
-    gpu_process_id: int = -1,
     **kwargs,
 ):
     """

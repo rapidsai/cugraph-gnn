@@ -118,8 +118,6 @@ class DistTensor:
                     file_format,
                     last_dim_size=last_dim_size,
                     fail_on_dtype_mismatch=fail_on_dtype_mismatch,
-                    cooperative=cooperative,
-                    gpu_process_id=gpu_process_id,
                     *args,
                     **kwargs,
                 )
