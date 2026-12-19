@@ -179,12 +179,14 @@ class DistTensor:
             )
             self.__dtype = src.dtype
             host_tensor = src
+    	    if (gpu_process_id != -1):
+		return
         else:
             raise ValueError(
                 "Unsupported source type. Please provide "
                 "a torch.Tensor, a file path, or a list of file paths."
             )
-
+	
         self.load_from_global_tensor(host_tensor)
 
     def load_from_global_tensor(self, tensor):
