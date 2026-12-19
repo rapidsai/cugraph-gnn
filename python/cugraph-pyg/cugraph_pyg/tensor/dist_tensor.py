@@ -179,8 +179,8 @@ class DistTensor:
             )
             self.__dtype = src.dtype
             host_tensor = src
-    	    if (gpu_process_id != -1):
-		return
+            if (src.gpu_process_id != -1):
+                return
         else:
             raise ValueError(
                 "Unsupported source type. Please provide "
