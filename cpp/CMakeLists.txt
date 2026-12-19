@@ -140,7 +140,6 @@ endif()
 
 # ##################################################################################################
 # SCADA Package installation
-# ##################################################################################################
 
 # Prefer an installed SCADA package, then fetch the client from GitHub via CPM.
 
@@ -174,28 +173,14 @@ if(BUILD_WITH_SCADA)
 
 endif()
 
-
-# ##################################################################################################
-# SCADA Package installation END
-# ##################################################################################################
-
 if(BUILD_WITH_SCADA)
 	file(
 	  GLOB
 	  WHOLEGRAPH_SOURCES
-	  "src/*.cpp"
 	  "src/*.cu"
-	  "src/wholememory/*.cpp"
 	  "src/wholememory/*.cu"
-	  "src/wholememory_ops/*.cpp"
-	  "src/wholememory_ops/*.cu"
-	  "src/wholememory_ops/functions/*.cu"
-	  "src/wholegraph_ops/*.cpp"
-	  "src/wholegraph_ops/*.cu"
-	  "src/graph_ops/*.cu"
-	  "src/graph_ops/*.cpp"
 	)
-else()
+endif()
 	file(
 	  GLOB
 	  WHOLEGRAPH_SOURCES
@@ -209,7 +194,6 @@ else()
 	  "src/graph_ops/*.cu"
 	  "src/graph_ops/*.cpp"
 	)
-endif()
 
 add_library(wholegraph)
 add_library(wholegraph::wholegraph ALIAS wholegraph)
@@ -255,7 +239,7 @@ target_include_directories(
 target_link_libraries(
   wholegraph
   PUBLIC CUDA::cuda_driver CUDA::cudart_static raft::raft
-  PRIVATE $<SCADA_SWAP_TARGET:SCADA::swap>
+  PRIVATE $<$<BOOL:${BUILD_WITH_SCADA}>:SCADA::swap>>
   PRIVATE NCCL::NCCL rmm::rmm
 ) 
 
