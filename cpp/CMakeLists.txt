@@ -146,42 +146,9 @@ endif()
 
 if(BUILD_WITH_SCADA)
 
-    # Conda compiler sysroots do not necessarily search the host's Linux UAPI
-    # headers. SCADA needs linux/udmabuf.h both for its configure-time check and
-    # while compiling, but adding all of /usr/include breaks CCCL's include_next
-    # handling for standard C/C++ headers. Copy only the required header into an
-    # isolated build-tree include directory instead.
-    find_path(SCADA_UDMABUF_INCLUDE_DIR
-        NAMES linux/udmabuf.h
-        PATHS /usr/include
-        NO_DEFAULT_PATH
-        NO_CMAKE_FIND_ROOT_PATH)
-    if(NOT SCADA_UDMABUF_INCLUDE_DIR)
-        message(FATAL_ERROR
-            "SCADA requires linux/udmabuf.h; install the Linux UAPI headers for this host")
-    endif()
-    set(SCADA_LINUX_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_scada_linux_include")
-    file(MAKE_DIRECTORY "${SCADA_LINUX_INCLUDE_DIR}/linux")
-    file(COPY_FILE
-        "${SCADA_UDMABUF_INCLUDE_DIR}/linux/udmabuf.h"
-        "${SCADA_LINUX_INCLUDE_DIR}/linux/udmabuf.h"
-        ONLY_IF_DIFFERENT)
-    include_directories(BEFORE SYSTEM "${SCADA_LINUX_INCLUDE_DIR}")
-    set(CMAKE_REQUIRED_INCLUDES "${SCADA_LINUX_INCLUDE_DIR}")
-    unset(UDMABUF_HEADER CACHE)
-          
-    # When building in conda, psa-result's find_path(CCCL_INCLUDE_DIR) only looks in
-    # /usr/local/cuda and /usr. Set CCCL_INCLUDE_DIR so the patched psa-result skips find_path.
-    if(DEFINED ENV{CONDA_PREFIX})
-        set(_cccl_candidate "$ENV{CONDA_PREFIX}/include/rapids")
-        if(EXISTS "${_cccl_candidate}/cuda/std/version")
-            set(CCCL_INCLUDE_DIR "${_cccl_candidate}" CACHE PATH "CCCL include directory (e.g. conda rapids)")
-            message(STATUS "Using CCCL from conda: ${CCCL_INCLUDE_DIR}")
-        endif()
-        unset(_cccl_candidate)
-    endif()
+    rapids_cpm_cccl()
 
-    find_package(scada-swap 0.6.0 CONFIG QUIET)
+    find_package(scada-swap 0.6.1 CONFIG QUIET)
     if(NOT TARGET SCADA::swap)
       CPMAddPackage(
        NAME scada-client
@@ -249,12 +216,6 @@ add_library(wholegraph::wholegraph ALIAS wholegraph)
 
 target_sources(wholegraph PRIVATE ${WHOLEGRAPH_SOURCES})
 
-if(BUILD_WITH_SCADA)
-	if(WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
-		target_compile_definitions(wholegraph PRIVATE WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
-	endif()
-endif()
-
 set_target_properties(
   wholegraph
   PROPERTIES BUILD_RPATH "\$ORIGIN"
@@ -291,22 +252,12 @@ target_include_directories(
 # ##################################################################################################
 # * link libraries -------------------------------------------------------------
 
-if(BUILD_WITH_SCADA)
 target_link_libraries(
   wholegraph
   PUBLIC CUDA::cuda_driver CUDA::cudart_static raft::raft
-  PRIVATE ${SCADA_SWAP_TARGET}
-  PRIVATE NCCL::NCCL rmm::rmm
-)
-
-else()
-target_link_libraries(
-  wholegraph
-  PUBLIC CUDA::cuda_driver CUDA::cudart_static raft::raft
+  PRIVATE $<SCADA_SWAP_TARGET:SCADA::swap>
   PRIVATE NCCL::NCCL rmm::rmm
 ) 
-endif()
-
 
 # ##################################################################################################
 # * run-time (NVRTC) compilation of the SCADA kernels ---------------------------------------------
@@ -449,6 +400,9 @@ endif()
 
 if (BUILD_WITH_SCADA)
   target_compile_definitions(wholegraph PRIVATE WITH_SCADA_SUPPORT)
+  if(WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
+          target_compile_definitions(wholegraph PRIVATE WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
+  endif()
 endif()
 
 if(BUILD_WITH_NVSHMEM)
