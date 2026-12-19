@@ -44,6 +44,24 @@ if(USE_NCCL_RUNTIME_WHEEL)
   list(APPEND rpaths "$ORIGIN/../../nvidia/nccl/lib")
 endif()
 
+if(WHOLEGRAPH_SCADA_NVRTC)
+  # rapids-build-backend has written the wheel's dependencies into pyproject.toml. They include the
+  # NVRTC and nvJitLink wheels only with scada_nvrtc=true (dependencies.yaml).
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml" _pyproject)
+  string(FIND "${_pyproject}" "cuda-toolkit[nvjitlink,nvrtc]" _nvrtc_wheels)
+  if(_nvrtc_wheels EQUAL -1 AND NOT "$ENV{RAPIDS_MATRIX_ENTRY}" MATCHES "use_cuda_wheels=false")
+    message(FATAL_ERROR "The WHOLEGRAPH_SCADA_NVRTC wheel needs the NVRTC and nvJitLink wheels: "
+                        "build it with RAPIDS_MATRIX_ENTRY=\"cuda_suffixed=true;use_cuda_wheels=true;"
+                        "scada_nvrtc=true\" or with ci/build_wheel_libwholegraph.sh"
+    )
+  endif()
+  # libnvrtc and libnvJitLink from the CUDA 13 and CUDA 12 wheels, which librtcx loads at run time.
+  list(APPEND rpaths "$ORIGIN/../../nvidia/cu13/lib" "$ORIGIN/../../nvidia/cuda_nvrtc/lib"
+       "$ORIGIN/../../nvidia/nvjitlink/lib"
+  )
+endif()
+
+
 set_property(
   TARGET wholegraph
   PROPERTY INSTALL_RPATH ${rpaths}

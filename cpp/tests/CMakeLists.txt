@@ -104,6 +104,12 @@ ConfigureTest(WHOLEMEMORY_COMM_TEST wholememory/wholememory_comm_tests.cpp)
 # wholememory handle tests
 ConfigureTest(WHOLEMEMORY_HANDLE_TEST wholememory/wholememory_handle_tests.cpp)
 
+if(BUILD_WITH_SCADA)
+  ConfigureTest(WHOLEMEMORY_HANDLE_NVME_TEST wholememory/wholememory_handle_nvme_tests.cpp)
+  target_compile_definitions(WHOLEMEMORY_HANDLE_NVME_TEST PRIVATE WITH_SCADA_SUPPORT)
+  set_tests_properties(WHOLEMEMORY_HANDLE_NVME_TEST PROPERTIES LABELS "SCADA;NVME" RUN_SERIAL TRUE)
+endif()
+
 # wholememory tensor tests
 ConfigureTest(WHOLEMEMORY_TENSOR_TEST wholememory/wholememory_tensor_tests.cpp)
 

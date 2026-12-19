@@ -6,6 +6,7 @@
 
 #include "communicator.hpp"
 #include "file_io.h"
+#include "file_io.cuh"
 #include "initialize.hpp"
 #include "memory_handle.hpp"
 #include "parallel_utils.hpp"
@@ -13,6 +14,19 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+static wholememory_memory_type_t scada_memory_type = WHOLEMEMORY_MT_NONE;
+static wholememory_memory_location_t scada_memory_location = WHOLEMEMORY_ML_NONE;
+
+wholememory_error_code_t wholememory_scada_init(wholememory_memory_type_t wm_memory_type, wholememory_memory_location_t wm_memory_location)
+{                                               
+                                                
+  scada_memory_type = wm_memory_type;           
+  scada_memory_location = wm_memory_location;   
+                                                
+  return WHOLEMEMORY_SUCCESS;                   
+  
+}
 
 wholememory_error_code_t wholememory_init(unsigned int flags, LogLevel log_level)
 {
@@ -117,15 +131,29 @@ wholememory_error_code_t wholememory_malloc(wholememory_handle_t* wholememory_ha
                                             wholememory_memory_type_t memory_type,
                                             wholememory_memory_location_t memory_location,
                                             size_t data_granularity,
-                                            size_t* rank_entry_partition)
+                                            size_t* rank_entry_partition,
+                                            wholememory_dtype_t dtype,
+                                            bool cooperative,
+                                            int gpu_process_id) /*SCADA */
 {
+
+#ifdef WITH_SCADA_SUPPORT
+  if ((scada_memory_type != WHOLEMEMORY_MT_NONE) && (scada_memory_location != WHOLEMEMORY_ML_NONE)){
+        memory_type = scada_memory_type;
+        memory_location = scada_memory_location;
+  }
+#endif
+
   return wholememory::create_wholememory(wholememory_handle_ptr,
                                          total_size,
                                          comm,
                                          memory_type,
                                          memory_location,
                                          data_granularity,
-                                         rank_entry_partition);
+                                         rank_entry_partition,
+                                         dtype,
+                                         cooperative,
+                                         gpu_process_id); /*SCADA */
 }
 
 wholememory_error_code_t wholememory_free(wholememory_handle_t wholememory_handle)
@@ -177,6 +205,31 @@ size_t wholememory_get_data_granularity(wholememory_handle_t wholememory_handle)
 {
   return wholememory::get_data_granularity(wholememory_handle);
 }
+
+
+#ifdef WITH_SCADA_SUPPORT
+
+wholememory_dtype_t wholememory_get_scada_store_dtype(wholememory_handle_t wholememory_handle) {
+  return wholememory::get_scada_store_dtype(wholememory_handle);
+}       
+  
+void* wholememory_get_local_span(wholememory_handle_t wholememory_handle) {
+  return wholememory::get_local_span(wholememory_handle);
+} 
+                                         
+void* wholememory_get_local_portal(wholememory_handle_t wholememory_handle) {
+  return wholememory::get_local_portal(wholememory_handle);
+}                                        
+                                         
+unsigned wholememory_get_local_sid(wholememory_handle_t wholememory_handle) {
+  return wholememory::get_local_sid(wholememory_handle);
+}                                        
+
+scada_dtype_t wholememory_get_scada_value_dtype(wholememory_handle_t wholememory_handle) {
+  return wholememory::get_scada_dtype(wholememory_handle);
+}
+  
+#endif
 
 wholememory_error_code_t wholememory_get_local_memory(void** local_ptr,
                                                       size_t* local_size,
@@ -269,6 +322,17 @@ wholememory_error_code_t wholememory_load_from_file(wholememory_handle_t wholeme
                                                     int file_count,
                                                     int round_robin_size)
 {
+#ifdef WITH_SCADA_SUPPORT                   
+  if (wholememory::get_memory_location(wholememory_handle) == WHOLEMEMORY_ML_NVME)
+    return wholememory::load_file_to_scada_span(wholememory_handle,
+                                                memory_offset,
+                                                memory_entry_size,
+                                                file_entry_size,
+                                                file_names,
+                                                file_count,
+                                                round_robin_size); /* SCADA */
+  else
+#endif
   return wholememory::load_file_to_handle(wholememory_handle,
                                           memory_offset,
                                           memory_entry_size,

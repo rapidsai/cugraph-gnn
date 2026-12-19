@@ -80,7 +80,9 @@ wholememory_error_code_t embedding_base::allocate(
   wholememory_memory_type_t memory_type,
   wholememory_memory_location_t memory_location,
   wholememory_embedding_cache_policy_t policy,
-  size_t* embedding_entry_partition) noexcept
+  size_t* embedding_entry_partition,
+  bool cooperative,
+  int gpu_process_id) noexcept /* SCADA */
 {
   cache_policy        = policy;
   raw_embedding_comm_ = comm;
@@ -116,7 +118,9 @@ wholememory_error_code_t embedding_base::allocate(
                                                          comm,
                                                          memory_type,
                                                          memory_location,
-                                                         embedding_entry_partition));
+                                                         embedding_entry_partition,
+                                                         cooperative,
+                                                         gpu_process_id)); /* SCADA */
     int64_t starts[2] = {0, 0};
     int64_t ends[2]   = {embedding_description->sizes[0], embedding_description->sizes[1]};
     WHOLEMEMORY_RETURN_ON_FAIL(
@@ -944,7 +948,9 @@ wholememory_error_code_t wholememory_create_embedding(
   wholememory_embedding_cache_policy_t cache_policy,
   size_t* embedding_entry_partition,
   int user_defined_sms,
-  int round_robin_size)
+  int round_robin_size,
+  bool cooperative,                                      
+  int gpu_process_id) /* SCADA */  
 {
   wholememory_matrix_description_t embedding_matrix_description;
   if (!wholememory_convert_tensor_desc_to_matrix(&embedding_matrix_description,
@@ -960,6 +966,13 @@ wholememory_error_code_t wholememory_create_embedding(
       WHOLEMEMORY_ERROR("Cache is not supported now in hierarchy memory type.");
     }
     if (cache_policy->cache_comm == comm) {
+
+#ifdef WITH_SCADA_SUPPORT
+    if (memory_location == WHOLEMEMORY_ML_NVME) {
+       WHOLEMEMORY_ERROR("Cache is not supported for NVME storage.");
+       return WHOLEMEMORY_INVALID_INPUT;
+    }
+#endif
       if (cache_policy->cache_memory_location != WHOLEMEMORY_ML_DEVICE) {
         WHOLEMEMORY_ERROR(
           "Cache has same communicator with raw embedding, should be device cached host embedding,"
@@ -1012,6 +1025,14 @@ wholememory_error_code_t wholememory_create_embedding(
     if (round_robin_size != 0) { WHOLEMEMORY_WARN("Parameter 'round_robin_size' is ignored."); }
     round_robin_size = 0;
   }
+
+#ifdef WITH_SCADA_SUPPORT
+  if (memory_location == WHOLEMEMORY_ML_NVME && round_robin_size != 0) {
+    WHOLEMEMORY_ERROR("NVME storage doesn't support round_robin_shard methods now.");
+    return WHOLEMEMORY_INVALID_INPUT;
+  }
+#endif
+
   WHOLEMEMORY_RETURN_ON_FAIL(wholememory_communicator_get_size(&embedding_world_size, comm));
   embedding_impl_ptr->set_shard_method(
     &embedding_matrix_description, embedding_world_size, round_robin_size);
@@ -1021,7 +1042,9 @@ wholememory_error_code_t wholememory_create_embedding(
                                                           memory_type,
                                                           memory_location,
                                                           cache_policy,
-                                                          embedding_entry_partition));
+                                                          embedding_entry_partition,
+                                                          cooperative,
+                                                          gpu_process_id)); /* SCADA */
   *wholememory_embedding = static_cast<wholememory_embedding_t>(embedding_impl_ptr);
   return WHOLEMEMORY_SUCCESS;
 }

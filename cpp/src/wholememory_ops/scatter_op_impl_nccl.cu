@@ -7,6 +7,7 @@
 #include <wholememory/env_func_ptrs.h>
 #include <wholememory/wholememory.h>
 
+#include "cuda_macros.hpp"
 #include "logger.hpp"
 #include "wholememory/communicator.hpp"
 #include "wholememory/memory_handle.hpp"
@@ -180,6 +181,29 @@ wholememory_error_code_t wholememory_scatter_distributed(
   cudaStream_t stream,
   int scatter_sms)
 {
+
+#ifdef WITH_SCADA_SUPPORT
+
+  wholememory_memory_location_t ml = wholememory_get_memory_location(wholememory_handle);
+
+  if (ml == WHOLEMEMORY_ML_NVME) {
+    if (wholememory_get_distributed_backend(wholememory_handle) != WHOLEMEMORY_DB_NCCL) {
+      return WHOLEMEMORY_INVALID_INPUT;
+    }
+
+    return wholememory_scatter_nccl_scada(input,
+                                          input_desc,
+                                          indices,
+                                          indices_desc,
+                                          wholememory_handle,
+                                          wholememory_desc,
+                                          p_env_fns,
+                                          stream,
+                                          scatter_sms);
+  }
+#endif
+
+
 #ifdef WITH_NVSHMEM_SUPPORT
   if (wholememory_get_distributed_backend(wholememory_handle) == WHOLEMEMORY_DB_NVSHMEM) {
     return wholememory_scatter_nvshmem(input,

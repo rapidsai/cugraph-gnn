@@ -20,6 +20,17 @@
 
 #include "error.hpp"
 
+#ifdef WITH_SCADA_SUPPORT
+
+#ifdef WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY
+#define WM_SCADA_OBSERVABILITY_ENABLED 1
+#else
+#define WM_SCADA_OBSERVABILITY_ENABLED 0
+#endif
+
+#endif
+
+
 namespace wholememory {
 
 /**

@@ -1,0 +1,10 @@
+[user]
+	name = Rajesh Bordawekar
+	email = rbordawekar@nvidia.com
+	signingkey = /Users/rbordawekar/.ssh/id_ed25519_git_signing.pub
+
+[gpg]
+	format = ssh
+
+[commit]
+	gpgsign = true

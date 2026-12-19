@@ -32,6 +32,12 @@ export SKBUILD_CMAKE_ARGS="-DBUILD_SHARED_LIBS=ON;-DCMAKE_MESSAGE_LOG_LEVEL=VERB
 # 0 really means "add --no-build-isolation" (ref: https://github.com/pypa/pip/issues/5735)
 export PIP_NO_BUILD_ISOLATION=0
 
+#SCADA_NVRTC
+if [[ "${WHOLEGRAPH_SCADA_NVRTC:-}" == "1" ]]; then
+  # The NVRTC build's wheel depends on the NVRTC and nvJitLink wheels (dependencies.yaml).
+  export RAPIDS_MATRIX_ENTRY="${RAPIDS_MATRIX_ENTRY:-cuda_suffixed=true;use_cuda_wheels=true};scada_nvrtc=true"
+fi
+
 ./ci/build_wheel.sh libwholegraph ${package_dir}
 ./ci/validate_wheel.sh ${package_dir} "${RAPIDS_WHEEL_BLD_OUTPUT_DIR}"
 

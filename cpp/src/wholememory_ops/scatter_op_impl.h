@@ -54,4 +54,19 @@ wholememory_error_code_t wholememory_scatter_nvshmem(
   int scatter_sms);
 
 #endif
+
+#ifdef WITH_SCADA_SUPPORT
+wholememory_error_code_t wholememory_scatter_nccl_scada(
+  void* input,
+  wholememory_matrix_description_t input_desc,
+  void* indices,
+  wholememory_array_description_t indices_desc,
+  wholememory_handle_t wholememory_handle,
+  wholememory_matrix_description_t wholememory_desc,
+  wholememory_env_func_t* p_env_fns,
+  cudaStream_t stream,
+  int scatter_sms);
+#endif
+
+
 }  // namespace wholememory_ops

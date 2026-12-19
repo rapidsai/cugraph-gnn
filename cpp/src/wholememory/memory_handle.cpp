@@ -33,6 +33,10 @@
 #include "wholememory/global_reference.h"
 #include "wholememory/wholememory.h"
 
+#ifdef WITH_SCADA_SUPPORT
+#include "scada_utils.cuh" /* SCADA header file */
+#endif
+
 #include "system_info.hpp"
 #ifdef WITH_NVSHMEM_SUPPORT
 #include "nvshmem.h"
@@ -110,6 +114,18 @@ class wholememory_impl {
     gref.world_size = comm_->world_size;
     return gref;
   }
+#ifdef WITH_SCADA_SUPPORT
+  /* SCADA */
+  [[nodiscard]] wholememory_dtype_t get_scada_store_dtype() const noexcept
+  {
+    return dtype_;
+  }
+  /* SCADA */
+  [[nodiscard]] scada_dtype_t get_scada_value_dtype() const noexcept
+  {
+    return scada_dtype_;
+  }
+#endif
   virtual bool contains_pointer(const void* ptr) const = 0;
   virtual void get_local_memory(void** local_ptr, size_t* local_size, size_t* local_offset) const
   {
@@ -200,6 +216,12 @@ class wholememory_impl {
   wholememory_memory_type_t type_;
   wholememory_memory_location_t location_;
   wholememory_distributed_backend_t distrubuted_backend_;
+
+#ifdef WITH_SCADA_SUPPORT
+  wholememory_dtype_t dtype_;
+  scada_dtype_t scada_dtype_ = SCADA_DT_UNKNOWN;
+#endif
+
   // raw user input size, real allocation may be larger than this.
   size_t total_size_;
   size_t data_granularity_;
@@ -425,6 +447,125 @@ class distributed_wholememory_impl : public wholememory_impl {
   } no_ipc_handle_;
   std::unique_ptr<cuda::device_buffer<cuda::std::byte>> device_buffer_;
 };
+
+
+#ifdef WITH_SCADA_SUPPORT
+
+// Implementation for distributed memory that don't need global map.
+// Each rank allocate for its own memory and don't need communication during creation.
+// for DISTRIBUTED memory type with NVMe ssd location, SCADA integrated
+
+
+template <typename VALUET, typename SCADA_DATA_TYPE>
+class distributed_scada_wholememory_impl : public wholememory_impl {
+ public:
+  distributed_scada_wholememory_impl(wholememory_handle_t wholememory_handle,
+                                     size_t total_size,
+                                     wholememory_comm_t comm,
+                                     wholememory_memory_type_t memory_type,
+                                     wholememory_memory_location_t memory_location,
+                                     size_t data_granularity,
+                                     size_t* rank_entry_partition,
+                                     wholememory_dtype_t dtype,
+                                     scada_dtype_t scada_dtype = SCADA_DT_UNKNOWN,
+                                     bool cooperative = false,
+                                     int gpu_process_id = -1) /* SCADA */
+
+    : wholememory_impl(
+        wholememory_handle, total_size, comm, memory_type, memory_location, data_granularity, rank_entry_partition)
+  {
+    WHOLEMEMORY_CHECK(location_ == WHOLEMEMORY_ML_NVME);
+    type_ = WHOLEMEMORY_MT_DISTRIBUTED; /* Force Memory type to be Distributed */
+    dtype_ = dtype;
+    scada_dtype_ = scada_dtype;
+    cooperative_ = cooperative;
+    gpu_process_id_ = gpu_process_id;
+
+  }
+  void create_memory() override
+  {
+    generate_rank_partition_strategy();
+    each_rank_different_chunk_strategy();
+    create_local_nvme_slab();
+
+    // register_private_memory();
+    // TODO: do we need register and unresigter?
+  }
+  void destroy_memory() noexcept override
+  {
+    // unregister_private_memory();
+    destroy_local_nvme_slab();
+  }
+  auto* get_local_span_ptr()
+  {
+    auto* local_span = scada_store_->get_span();
+    //  static_assert(std::is_same_v<decltype(local_span),void*>::vaule);
+    return local_span;
+  }
+  auto* get_local_portal_ptr()
+  {
+    auto* local_portal = scada_store_->get_portal();
+    return local_portal;
+  }
+  unsigned get_local_sid() const noexcept {
+    unsigned sid = scada_store_->get_sid();
+    return sid;
+  }
+  bool contains_pointer(const void* ptr) const override
+  {  // warning: this is not implemented yet
+    return false;
+  }
+  //wholememory_dtype_t get_scada_store_dtype() { return dtype_; }
+
+ protected:
+  // using ScadaRefType = decltype(ReferScadaStoreType<VALUET>());
+  //using ScadaRefType    = ReferScadaStoreType<VALUET>;
+  using ScadaRefType    = ReferScadaStoreType<SCADA_DATA_TYPE>;
+
+  using ScadaStoreType  = typename ScadaRefType::StoreType;
+  using ScadaPortalType = typename ScadaRefType::PortalType;
+  using ScadaSlabType   = typename ScadaRefType::SlabType;
+  using ScadaSpanType   = typename ScadaRefType::SpanType;
+  using ScadaPortalPtrType = typename ScadaRefType::PortalPtrType;
+  void create_local_nvme_slab()
+  {
+    size_t elems_num = alloc_strategy_.local_alloc_size / sizeof(SCADA_DATA_TYPE);
+#if WM_SCADA_OBSERVABILITY_ENABLED
+    std::printf(
+      "[SCADA init] rank=%d: creating local scada_nvme_store (bytes=%zu, elements=%zu, gpu_process_id=%d)\n",
+      comm_->world_rank,
+      alloc_strategy_.local_alloc_size,
+      elems_num,
+      gpu_process_id_);
+    std::fflush(stdout);
+#endif
+    scada_store_ =
+      new scada_nvme_store<ScadaStoreType, ScadaSlabType, ScadaPortalType, ScadaSpanType, ScadaPortalPtrType, SCADA_DATA_TYPE>(
+        elems_num, gpu_process_id_);
+#if WM_SCADA_OBSERVABILITY_ENABLED
+    std::printf("[SCADA init] rank=%d: local scada_nvme_store creation finished.\n",
+                comm_->world_rank);
+    std::fflush(stdout);
+#endif
+  }
+  void destroy_local_nvme_slab()
+  {
+    // TODO: how to reset?
+    // local_slab.reset();
+    // local_portal.reset();
+    // local_store.reset();
+    // local_span.reset();
+  }
+  scada_nvme_store<ScadaStoreType, ScadaSlabType, ScadaPortalType, ScadaSpanType, ScadaPortalPtrType, SCADA_DATA_TYPE>*
+    scada_store_;
+  //wholememory_dtype_t dtype_;
+  bool cooperative_;
+  int gpu_process_id_;
+
+};
+
+#endif
+
 
 // Implementation for host wholememory that need global map.
 // Rank 0 allocate all host memory and share between all ranks.
@@ -1821,7 +1962,10 @@ wholememory_error_code_t create_wholememory(wholememory_handle_t* wholememory_ha
                                             wholememory_memory_type_t memory_type,
                                             wholememory_memory_location_t memory_location,
                                             size_t data_granularity,
-                                            size_t* rank_entry_partition) noexcept
+                                            size_t* rank_entry_partition,
+					    wholememory_dtype_t dtype,
+                                            bool cooperative,
+                                            int gpu_process_id) noexcept /* SCADA */
 {
   try {
     if (total_size % data_granularity != 0) return WHOLEMEMORY_INVALID_VALUE;
@@ -1852,6 +1996,16 @@ wholememory_error_code_t create_wholememory(wholememory_handle_t* wholememory_ha
 
     bool const rmm_device_allocation = is_rmm_enabled() && memory_location == WHOLEMEMORY_ML_DEVICE;
 
+#ifdef WITH_SCADA_SUPPORT
+    if (memory_location == WHOLEMEMORY_ML_NVME){
+            memory_type = WHOLEMEMORY_MT_DISTRIBUTED;
+     }
+                                  
+    if (memory_type != WHOLEMEMORY_MT_DISTRIBUTED && memory_location == WHOLEMEMORY_ML_NVME) {
+      WHOLEMEMORY_FATAL("wholememory nvme memory location only support distributed memory type");
+    }                             
+#endif      
+
     if (memory_type == WHOLEMEMORY_MT_DISTRIBUTED) {
 #ifdef WITH_NVSHMEM_SUPPORT
       if (comm->bind_to_nvshmem) {
@@ -1867,9 +2021,182 @@ wholememory_error_code_t create_wholememory(wholememory_handle_t* wholememory_ha
                                                                         memory_location,
                                                                         data_granularity,
                                                                         rank_entry_partition);
-      } else
+      } else {
 #endif
-      {
+#ifdef WITH_SCADA_SUPPORT
+      if (memory_location == WHOLEMEMORY_ML_NVME) {
+
+        std::vector<size_t>  supporting_cooperative_data_size = {4096, 2048, 1024, 512};
+
+        if (dtype == WHOLEMEMORY_DT_INT) {
+          if(cooperative) {
+            auto data_size = data_granularity;
+            if(std::find(supporting_cooperative_data_size.begin(), supporting_cooperative_data_size.end(), data_size) == supporting_cooperative_data_size.end()) {
+              WHOLEMEMORY_FATAL("Unsupported data granularity for cooperative API for SCADA");
+            }
+
+            if(data_size == 4096) {
+              whole_memory_handle->impl = new distributed_scada_wholememory_impl<int, value_4K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                     memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_INT, SCADA_DT_4K, cooperative, gpu_process_id);
+            }
+            else if(data_size == 2048) {
+              whole_memory_handle->impl = new distributed_scada_wholememory_impl<int, value_2K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                     memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_INT, SCADA_DT_2K, cooperative, gpu_process_id);
+            }
+            else if(data_size == 1024) {
+              whole_memory_handle->impl = new distributed_scada_wholememory_impl<int, value_1K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                     memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_INT, SCADA_DT_1K, cooperative, gpu_process_id);
+            }
+            else if(data_size == 512) {
+              whole_memory_handle->impl = new distributed_scada_wholememory_impl<int, value_512B_type>(whole_memory_handle, total_size, comm, memory_type,
+                                    memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_INT, SCADA_DT_512B, cooperative, gpu_process_id);
+            }
+          }
+          else{
+            whole_memory_handle->impl =
+              new distributed_scada_wholememory_impl<int, int>(whole_memory_handle,
+                                                          total_size,
+                                                          comm,
+                                                          memory_type,
+                                                          memory_location,
+                                                          data_granularity,
+                                                          rank_entry_partition,
+                                                          WHOLEMEMORY_DT_INT,
+                                                          SCADA_DT_UNKNOWN,
+                                                          cooperative,
+                                                          gpu_process_id);
+          }
+        } else if (dtype == WHOLEMEMORY_DT_INT64) {
+          if(cooperative) {
+            auto data_size = data_granularity;
+            if(std::find(supporting_cooperative_data_size.begin(), supporting_cooperative_data_size.end(), data_size) == supporting_cooperative_data_size.end()) {
+              WHOLEMEMORY_FATAL("Unsupported data granularity for cooperative API for SCADA");
+            }
+            else{
+              if(data_size == 4096) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<int64_t, value_4K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_INT64, SCADA_DT_4K, cooperative, gpu_process_id);
+              }
+              else if(data_size == 2048) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<int64_t, value_2K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_INT64, SCADA_DT_2K, cooperative, gpu_process_id);
+              }
+              else if(data_size == 1024) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<int64_t, value_1K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_INT64, SCADA_DT_1K, cooperative, gpu_process_id);
+              }
+              else if(data_size == 512) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<int64_t, value_512B_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_INT64, SCADA_DT_512B, cooperative, gpu_process_id);
+              }
+            }
+          }
+          else{
+            whole_memory_handle->impl =
+              new distributed_scada_wholememory_impl<int64_t, int64_t>(whole_memory_handle,
+                                                                      total_size,
+                                                                      comm,
+                                                                      memory_type,
+                                                                      memory_location,
+                                                                      data_granularity,
+                                                                      rank_entry_partition,
+                                                                      WHOLEMEMORY_DT_INT64,
+                                                                      SCADA_DT_UNKNOWN,
+                                                                      cooperative,
+                                                                      gpu_process_id);
+          }
+        } else if (dtype == WHOLEMEMORY_DT_FLOAT) {
+          if(cooperative) {
+            auto data_size = data_granularity;
+            if(std::find(supporting_cooperative_data_size.begin(), supporting_cooperative_data_size.end(), data_size) == supporting_cooperative_data_size.end()) {
+              WHOLEMEMORY_FATAL("Unsupported data granularity for cooperative API for SCADA");
+            }
+            else{
+              if(data_size == 4096) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<float, value_4K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_FLOAT, SCADA_DT_4K, cooperative, gpu_process_id);
+              }
+              else if(data_size == 2048) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<float, value_2K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_FLOAT, SCADA_DT_2K, cooperative, gpu_process_id);
+              }
+              else if(data_size == 1024) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<float, value_1K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_FLOAT, SCADA_DT_1K, cooperative, gpu_process_id);
+              }
+              else if(data_size == 512) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<float, value_512B_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_FLOAT, SCADA_DT_512B, cooperative, gpu_process_id);
+              }
+            }
+          }
+          else{
+            whole_memory_handle->impl =
+              new distributed_scada_wholememory_impl<float, float>(whole_memory_handle,
+                                                          total_size,
+                                                          comm,
+                                                          memory_type,
+                                                          memory_location,
+                                                          data_granularity,
+                                                          rank_entry_partition,
+                                                          WHOLEMEMORY_DT_FLOAT,
+                                                          SCADA_DT_UNKNOWN,
+                                                          cooperative,
+                                                          gpu_process_id);
+
+          }
+        } else if (dtype == WHOLEMEMORY_DT_DOUBLE) {
+          if(cooperative) {
+            auto data_size = data_granularity;
+            if(std::find(supporting_cooperative_data_size.begin(), supporting_cooperative_data_size.end(), data_size) == supporting_cooperative_data_size.end()) {
+              WHOLEMEMORY_FATAL("Unsupported data granularity for cooperative API for SCADA");
+            }
+            else{
+              if(data_size == 4096) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<double, value_4K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_DOUBLE, SCADA_DT_4K, cooperative, gpu_process_id);
+              }
+              else if(data_size == 2048) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<double, value_2K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_DOUBLE, SCADA_DT_2K, cooperative, gpu_process_id);
+              }
+              else if(data_size == 1024) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<double, value_1K_type>(whole_memory_handle, total_size, comm, memory_type,
+                                        memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_DOUBLE, SCADA_DT_1K, cooperative, gpu_process_id);
+              }
+              else if(data_size == 512) {
+                whole_memory_handle->impl = new distributed_scada_wholememory_impl<double, value_512B_type>(whole_memory_handle, total_size, comm, memory_type,
+                                      memory_location, data_granularity, rank_entry_partition, WHOLEMEMORY_DT_DOUBLE, SCADA_DT_512B, cooperative, gpu_process_id);
+              }
+            }
+          }
+          else{
+            whole_memory_handle->impl =
+              new distributed_scada_wholememory_impl<double, double>(whole_memory_handle,
+                                                          total_size,
+                                                          comm,
+                                                          memory_type,
+                                                          memory_location,
+                                                          data_granularity,
+                                                          rank_entry_partition,
+                                                          WHOLEMEMORY_DT_DOUBLE,
+                                                          SCADA_DT_UNKNOWN,
+                                                          cooperative,
+                                                          gpu_process_id);
+          }
+        }
+        else {
+          WHOLEMEMORY_FATAL("Unsupported data type for scada store");
+        }
+
+      }
+    else{
+#endif
+
+        if (memory_location == WHOLEMEMORY_ML_NVME) { 
+            WHOLEMEMORY_FATAL("Can not allocate NVME space in a non-SCADA setup"); 
+        }
+
         whole_memory_handle->impl = new distributed_wholememory_impl(whole_memory_handle,
                                                                      total_size,
                                                                      comm,
@@ -1877,7 +2204,13 @@ wholememory_error_code_t create_wholememory(wholememory_handle_t* wholememory_ha
                                                                      memory_location,
                                                                      data_granularity,
                                                                      rank_entry_partition);
+#ifdef WITH_SCADA_SUPPORT
       }
+#endif
+
+#ifdef WITH_NVSHMEM_SUPPORT
+     }
+#endif     
     } else if (memory_type == WHOLEMEMORY_MT_CONTINUOUS) {
       if (rmm_device_allocation && comm->world_rank == 0) {
         WHOLEMEMORY_WARN(
@@ -2084,6 +2417,393 @@ size_t get_data_granularity(wholememory_handle_t wholememory_handle) noexcept
 {
   return wholememory_handle->impl->data_granularity();
 }
+
+#ifdef WITH_SCADA_SUPPORT
+wholememory_dtype_t get_scada_store_dtype(wholememory_handle_t wholememory_handle) noexcept
+{   
+  if (wholememory_handle->impl->get_location() != WHOLEMEMORY_ML_NVME)
+    return WHOLEMEMORY_DT_UNKNOWN;
+  else                                                               
+    return wholememory_handle->impl->get_scada_store_dtype();        
+}     
+
+void* get_local_span(wholememory_handle_t wholememory_handle) noexcept
+{ 
+  if (wholememory_handle->impl->get_location() != WHOLEMEMORY_ML_NVME)
+    WHOLEMEMORY_ERROR("get_local_span only support NVME memory");
+  wholememory_dtype_t dtype = wholememory_handle->impl->get_scada_store_dtype();
+  scada_dtype_t scada_dtype = wholememory_handle->impl->get_scada_value_dtype();
+    
+  switch (dtype) {
+    case WHOLEMEMORY_DT_INT: {
+      
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<int, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<int, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<int, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<int, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else{
+          distributed_scada_wholememory_impl<int, int>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, int>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+    }
+    case WHOLEMEMORY_DT_INT64: {
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<int64_t, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<int64_t, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<int64_t, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<int64_t, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else{
+        distributed_scada_wholememory_impl<int64_t, int64_t>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, int64_t>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+    }
+    case WHOLEMEMORY_DT_FLOAT: {
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<float, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<float, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<float, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<float, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else{
+        distributed_scada_wholememory_impl<float, float>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, float>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+    }
+    case WHOLEMEMORY_DT_DOUBLE: {
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<double, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<double, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<double, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<double, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+      else{
+        distributed_scada_wholememory_impl<double, double>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, double>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_span_ptr());
+      }
+    }
+    default: {
+      WHOLEMEMORY_ERROR("wrong data type");
+      return static_cast<void*>(nullptr);
+    }
+  }
+}
+
+void* get_local_portal(wholememory_handle_t wholememory_handle) noexcept
+{
+  if (wholememory_handle->impl->get_location() != WHOLEMEMORY_ML_NVME)
+    WHOLEMEMORY_ERROR("get_local_portal only support NVME memory");
+  wholememory_dtype_t dtype = wholememory_handle->impl->get_scada_store_dtype();
+  scada_dtype_t scada_dtype = wholememory_handle->impl->get_scada_value_dtype();
+
+  switch (dtype) {
+    case WHOLEMEMORY_DT_INT: {
+
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<int, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<int, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<int, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<int, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else{
+          distributed_scada_wholememory_impl<int, int>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, int>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+    }
+    case WHOLEMEMORY_DT_INT64: {
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<int64_t, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<int64_t, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<int64_t, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<int64_t, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else{
+        distributed_scada_wholememory_impl<int64_t, int64_t>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, int64_t>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+    }
+    case WHOLEMEMORY_DT_FLOAT: {
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<float, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<float, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<float, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<float, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else{
+        distributed_scada_wholememory_impl<float, float>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, float>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+    }
+    case WHOLEMEMORY_DT_DOUBLE: {
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<double, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<double, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<double, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<double, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+      else{
+        distributed_scada_wholememory_impl<double, double>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, double>*>(wholememory_handle->impl);
+        return static_cast<void*>(scadaImpl->get_local_portal_ptr());
+      }
+    }
+    default: {
+      WHOLEMEMORY_ERROR("wrong data type");
+      return static_cast<void*>(nullptr);
+    }
+  }
+}
+
+unsigned get_local_sid(wholememory_handle_t wholememory_handle) noexcept
+{
+  if (wholememory_handle->impl->get_location() != WHOLEMEMORY_ML_NVME)
+    WHOLEMEMORY_ERROR("get_local_portal only support NVME memory");
+  wholememory_dtype_t dtype = wholememory_handle->impl->get_scada_store_dtype();
+  scada_dtype_t scada_dtype = wholememory_handle->impl->get_scada_value_dtype();
+
+  switch (dtype) {
+    case WHOLEMEMORY_DT_INT: {
+
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<int, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<int, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<int, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<int, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else{
+          distributed_scada_wholememory_impl<int, int>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int, int>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+    }
+    case WHOLEMEMORY_DT_INT64: {
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<int64_t, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<int64_t, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<int64_t, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<int64_t, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, value_512B_type>*>(wholememory_handle->impl);
+          return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else{
+        distributed_scada_wholememory_impl<int64_t, int64_t>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<int64_t, int64_t>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+    }
+    case WHOLEMEMORY_DT_FLOAT: {
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<float, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_4K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<float, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<float, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<float, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else{
+        distributed_scada_wholememory_impl<float, float>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<float, float>*>(wholememory_handle->impl);
+          return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+    }
+    case WHOLEMEMORY_DT_DOUBLE: {
+      if(scada_dtype == SCADA_DT_4K) {
+        distributed_scada_wholememory_impl<double, value_4K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_4K_type>*>(wholememory_handle->impl);
+          return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_2K) {
+        distributed_scada_wholememory_impl<double, value_2K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_2K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_1K) {
+        distributed_scada_wholememory_impl<double, value_1K_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_1K_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else if(scada_dtype == SCADA_DT_512B) {
+        distributed_scada_wholememory_impl<double, value_512B_type>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, value_512B_type>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+      else{
+        distributed_scada_wholememory_impl<double, double>* scadaImpl =
+          dynamic_cast<distributed_scada_wholememory_impl<double, double>*>(wholememory_handle->impl);
+        return static_cast<unsigned>(scadaImpl->get_local_sid());
+      }
+    }
+    default: {
+      WHOLEMEMORY_ERROR("wrong data type");
+      return 0;
+    }
+  }
+}
+
+scada_dtype_t get_scada_dtype(wholememory_handle_t wholememory_handle) noexcept {
+  return wholememory_handle->impl->get_scada_value_dtype();
+}
+
+#endif
 
 wholememory_error_code_t get_local_memory_from_handle(
   void** local_ptr,

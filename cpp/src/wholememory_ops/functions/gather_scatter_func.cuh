@@ -7,13 +7,18 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 
+// NVRTC compiles only the device helpers used by the SCADA kernels from this header.
+#if !defined(__CUDACC_RTC__)
 #include <wholememory/device_reference.cuh>
 #include <wholememory/global_reference.h>
+#endif  // !__CUDACC_RTC__
 #include <wholememory/tensor_description.h>
 
+#if !defined(__CUDACC_RTC__)
 #include "cuda_macros.hpp"
 #include "error.hpp"
 #include "wholememory/integer_utils.hpp"
+#endif  // !__CUDACC_RTC__
 
 #include <cooperative_groups.h>
 #include <cooperative_groups/memcpy_async.h>
@@ -196,6 +201,7 @@ __device__ __forceinline__ ToT convert_type(FromT from)
   return type_caster<ToT>::convert_store_data(type_caster<FromT>::convert_load_data(from));
 }
 
+#if !defined(__CUDACC_RTC__)
 /**
  * Determine alignment of a WholeMemory matrix, in element count, maximum 16 / element_size.
  * @param embedding_desc : wholememory_matrix_description_t matrix description.
@@ -304,11 +310,14 @@ __global__ void gather_func_kernel(wholememory_gref_t embedding_gref,
   return;
 }
 
+#endif  // !__CUDACC_RTC__
+
 template <int N>
 struct IsPowerOfTwo {
   static constexpr bool value = (N > 0) && ((N & (N - 1)) == 0);
 };
 
+#if !defined(__CUDACC_RTC__)
 template <typename EmbeddingT,
           typename IndexT,
           typename OutputT,
@@ -649,4 +658,5 @@ void scatter_temp_func(const void* input,
   WM_CUDA_CHECK(cudaGetLastError());
 }
 
+#endif  // !__CUDACC_RTC__
 }  // namespace wholememory_ops

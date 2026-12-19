@@ -48,6 +48,19 @@ option(WHOLEGRAPH_EXCLUDE_NVSHMEM_FROM_ALL "Exclude nvshmem targets from wholeGr
 option(BUILD_BENCHMARKS "Configure CMake to build benchmark" ON)
 option(USE_NCCL_RUNTIME_WHEEL "Use the NCCL wheel at runtime instead of the system library" OFF)
 
+option(BUILD_WITH_SCADA "Enable SCADA integration" OFF)
+option(BUILD_WITH_SCADA_WITH_LIB "Enable SCADA integration with pre-installed lib" OFF)
+# Defaults to the environment variable, which also reaches the Python package builds.
+option(
+  WHOLEGRAPH_SCADA_NVRTC
+  "Compile the SCADA kernels at run time with NVRTC instead of ahead of time"
+  "$ENV{WHOLEGRAPH_SCADA_NVRTC}"
+)
+option(WHOLEGRAPH_SCADA_BUILD_NVRTC_TEST "Build the standalone test of the NVRTC SCADA kernels" OFF)
+option(WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY
+       "Enable SCADA init/ingest logs and sampled SCADA gather/scatter perf metrics" OFF
+)
+
 # ##################################################################################################
 # * Set options based on user defined one  -----------------------------------
 
@@ -125,6 +138,41 @@ if(BUILD_WITH_NVSHMEM)
   include(./cmake/thirdparty/get_nvshmem.cmake)
 endif()
 
+# ##################################################################################################
+# SCADA Package installation
+
+# Prefer an installed SCADA package, then fetch the client from GitHub via CPM.
+
+if(BUILD_WITH_SCADA)
+
+    rapids_cpm_cccl()
+
+    find_package(scada-swap 0.6.1 CONFIG QUIET)
+    if(NOT TARGET SCADA::swap)
+      CPMAddPackage(
+       NAME scada-client
+       GIT_REPOSITORY https://github.com/NVIDIA/scada-client.git
+       GIT_TAG v0.6.1
+       OPTIONS "SCADA_CLIENT_BUILD_TESTS OFF"
+    )           
+    endif()
+
+    if(NOT TARGET SCADA::swap)
+      message(FATAL_ERROR "SCADA 0.6.1 client did not provide SCADA::swap")
+    endif()
+    set(SCADA_SWAP_TARGET SCADA::swap)
+             
+    # Compile with the selected target's headers. For NVRTC, merge the SCADA header
+    # namespaces from that same target and its dependencies into the embedding tree.
+    if(WHOLEGRAPH_SCADA_NVRTC)
+      include(./cmake/scada_nvrtc_headers.cmake)
+      wholegraph_prepare_scada_nvrtc_headers(
+        ${SCADA_SWAP_TARGET} WHOLEGRAPH_SCADA_NVRTC_SCADA_INCLUDE_DIR
+      )
+    endif()
+
+endif()
+
 file(
   GLOB
   WHOLEGRAPH_SOURCES
@@ -138,6 +186,15 @@ file(
   "src/graph_ops/*.cu"
   "src/graph_ops/*.cpp"
 )
+
+if(BUILD_WITH_SCADA)
+file(
+  GLOB
+  WHOLEGRAPH_SOURCES
+  "src/*.cu"
+  "src/wholememory/*.cu"
+)
+endif()
 
 add_library(wholegraph)
 add_library(wholegraph::wholegraph ALIAS wholegraph)
@@ -179,15 +236,32 @@ target_include_directories(
 
 # ##################################################################################################
 # * link libraries -------------------------------------------------------------
+
 target_link_libraries(
   wholegraph
   PUBLIC CUDA::cuda_driver CUDA::cudart_static raft::raft
+  PRIVATE $<$<BOOL:${BUILD_WITH_SCADA}>:SCADA::swap>>
   PRIVATE NCCL::NCCL rmm::rmm
-)
+) 
+
+# ##################################################################################################
+# * run-time (NVRTC) compilation of the SCADA kernels ---------------------------------------------
+if(BUILD_WITH_SCADA)
+if(WHOLEGRAPH_SCADA_NVRTC)
+  include(./cmake/thirdparty/get_nvrtc.cmake)
+endif()
+endif()
 
 if(CUDAToolkit_VERSION VERSION_GREATER "12.3")
   # Link the NVML library if CUDA version is greater than 12.3
   target_link_libraries(wholegraph PRIVATE CUDA::nvml)
+endif()
+
+if (BUILD_WITH_SCADA)
+  target_compile_definitions(wholegraph PRIVATE WITH_SCADA_SUPPORT)
+  if(WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
+          target_compile_definitions(wholegraph PRIVATE WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
+  endif()
 endif()
 
 if(BUILD_WITH_NVSHMEM)

@@ -4,11 +4,34 @@
  */
 #pragma once
 
+/* SCADA RTC */
+#if defined(__CUDACC_RTC__)
+#include <cuda/std/cstddef>
+#include <cuda/std/cstdint>
+#else
 #include <stdint.h>
 #include <stdlib.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
+#endif
+
+#ifdef WITH_SCADA_SUPPORT
+
+/**
+ * @enum scada_dtype_t
+ * @brief defines SCADA data type for SCADA cooperative group API
+ */
+
+enum scada_dtype_t {
+  SCADA_DT_UNKNOWN = 0, /*!< Unknown type */
+  SCADA_DT_4K,       /*!< 4K type */
+  SCADA_DT_2K,        /*!< 2K type */
+  SCADA_DT_1K,      /*!< 1K type */
+  SCADA_DT_512B,        /*!< 512B type */
+};
+
 #endif
 
 /**

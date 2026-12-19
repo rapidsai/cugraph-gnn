@@ -44,7 +44,7 @@ class FeatureStore(
     visible to the store. Indexed insertion of a DistTensor is not supported.
     """
 
-    def __init__(self, location="cpu", backend=None):
+    def __init__(self, location="cpu", backend=None, gpu_process_id: int=-1):
         """
         Constructs an empty FeatureStore.
 
@@ -57,12 +57,20 @@ class FeatureStore(
             The WholeGraph backend ('nccl' or 'vmm') used to store data. When
             omitted, 'vmm' is selected for single-node configurations and
             'nccl' is selected for multinode configurations.
+
+	gpu_process_id: int(optional, default=-1)
+            GPU process ID used by SCADA NVMe backend to select per-rank GPU
+            socket from CUDA_VISIBLE_DEVICES.`
         """
         super().__init__()
 
         self.__features = {}
 
         self.__wg_location = location
+
+        self.__gpu_process_id = (
+            torch.distributed.get_rank() if gpu_process_id == -1 else gpu_process_id
+        )
 
         if backend is not None:
             if backend not in ["nccl", "vmm"]:
@@ -138,6 +146,7 @@ class FeatureStore(
                 dtype=dtype,
                 device=self.__wg_location,
                 backend=self.__backend,
+		gpu_process_id = self.__gpu_process_id,
             )
         elif tensor.dim() == 2:
             td = torch.tensor(
@@ -164,6 +173,7 @@ class FeatureStore(
                 dtype=dtype,
                 device=self.__wg_location,
                 backend=self.__backend,
+		gpu_process_id = self.__gpu_process_id,
             )
 
             if is_empty(tensor):

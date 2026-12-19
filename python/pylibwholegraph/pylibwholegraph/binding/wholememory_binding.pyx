@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2019-2026, NVIDIA CORPORATION.
 # SPDX-License-Identifier: Apache-2.0
 
 # cython: profile=False
@@ -52,6 +52,7 @@ cdef extern from "wholememory/wholememory.h":
         WHOLEMEMORY_ML_NONE                 "WHOLEMEMORY_ML_NONE"
         WHOLEMEMORY_ML_DEVICE               "WHOLEMEMORY_ML_DEVICE"
         WHOLEMEMORY_ML_HOST                 "WHOLEMEMORY_ML_HOST"
+        WHOLEMEMORY_ML_NVME                 "WHOLEMEMORY_ML_NVME"   # SCADA 
 
     ctypedef enum wholememory_distributed_backend_t:
         WHOLEMEMORY_DB_NONE                 "WHOLEMEMORY_DB_NONE"
@@ -65,6 +66,9 @@ cdef extern from "wholememory/wholememory.h":
         LEVEL_INFO                          "LEVEL_INFO"
         LEVEL_DEBUG                         "LEVEL_DEBUG"
         LEVEL_TRACE                         "LEVEL_TRACE"
+
+    cdef wholememory_error_code_t wholememory_scada_init(wholememory_memory_type_t wm_memory_type,
+                                                         wholememory_memory_location_t wm_memory_location)
 
     cdef wholememory_error_code_t wholememory_init(unsigned int flags, LogLevel log_level)
 
@@ -113,7 +117,8 @@ cdef extern from "wholememory/wholememory.h":
                                                      wholememory_memory_type_t memory_type,
                                                      wholememory_memory_location_t memory_location,
                                                      size_t data_granularity,
-                                                     size_t * rank_entry_partition)
+                                                     size_t * rank_entry_partition,
+                                                     wholememory_dtype_t dtype)
 
     cdef wholememory_error_code_t wholememory_free(wholememory_handle_t wholememory_handle)
 
@@ -228,6 +233,7 @@ cpdef enum WholeMemoryMemoryLocation:
     MlNone = WHOLEMEMORY_ML_NONE
     MlDevice = WHOLEMEMORY_ML_DEVICE
     MlHost = WHOLEMEMORY_ML_HOST
+    MlNvme = WHOLEMEMORY_ML_NVME  # SCADA 
 
 cpdef enum WholeMemoryDistributedBackend:
     DbNone = WHOLEMEMORY_DB_NONE
@@ -513,7 +519,9 @@ cdef extern from "wholememory/wholememory_tensor.h":
                                                             wholememory_comm_t comm,
                                                             wholememory_memory_type_t memory_type,
                                                             wholememory_memory_location_t memory_location,
-                                                            size_t * tensor_entry_partition)
+                                                            size_t * tensor_entry_partition,
+                                                            bool cooperative,
+                                                            int gpu_process_id)
 
     cdef wholememory_error_code_t wholememory_destroy_tensor(wholememory_tensor_t wholememory_tensor)
 
@@ -621,7 +629,9 @@ cdef extern from "wholememory/embedding.h":
             wholememory_embedding_cache_policy_t cache_policy,
             size_t * embedding_entry_partition,
             int user_defined_sms,
-            int round_robin_size)
+            int round_robin_size,
+            bool cooperative,
+            int gpu_process_id)
 
     cdef wholememory_error_code_t wholememory_destroy_embedding(
             wholememory_embedding_t wholememory_embedding)
@@ -794,7 +804,9 @@ cdef class PyWholeMemoryEmbedding:
                          WholeMemoryCachePolicy cache_policy,
                          cython.size_t[:] embedding_entry_partition,
                          int user_defined_sms,
-                         int round_robin_size):
+                         int round_robin_size,
+                         bool cooperative,
+                         int gpu_process_id):
         self.memory_type = <wholememory_memory_type_t> <int> memory_type
         self.memory_location = <wholememory_memory_location_t> <int> memory_location
         cdef size_t* partition_ptr = NULL
@@ -808,7 +820,9 @@ cdef class PyWholeMemoryEmbedding:
                                                                   cache_policy.cache_policy,
                                                                   partition_ptr,
                                                                   user_defined_sms,
-                                                                  round_robin_size))
+                                                                  round_robin_size,
+                                                                  cooperative,
+                                                                  gpu_process_id))
 
     def destroy_embedding(self):
         check_wholememory_error_code(wholememory_destroy_embedding(self.wm_embedding))
@@ -858,7 +872,9 @@ def create_embedding(PyWholeMemoryTensorDescription tensor_desc,
                      WholeMemoryCachePolicy cache_policy,
                      cython.size_t[:] embedding_entry_partition,
                      int user_defined_sms,
-                     int round_robin_size):
+                     int round_robin_size,
+                     bool cooperative= False,
+                     int gpu_process_id=-1):
     wm_embedding = PyWholeMemoryEmbedding()
     wm_embedding.create_embedding(tensor_desc,
                                   comm,
@@ -867,7 +883,9 @@ def create_embedding(PyWholeMemoryTensorDescription tensor_desc,
                                   cache_policy,
                                   embedding_entry_partition,
                                   user_defined_sms,
-                                  round_robin_size)
+                                  round_robin_size,
+                                  cooperative,
+                                  gpu_process_id)
     return wm_embedding
 
 cpdef void EmbeddingGatherForward(PyWholeMemoryEmbedding wm_embedding,
@@ -1008,6 +1026,9 @@ cdef class PyWholeMemoryUniqueID:
     def __dlpack_device__(self):
         return (kDLCPU, 0)
 
+def init_scada_env(wholememory_memory_type_t wm_memory_type, wholememory_memory_location_t wm_memory_location):
+    check_wholememory_error_code(wholememory_scada_init(wm_memory_type, wm_memory_location))
+
 def init(unsigned int flags, LogLevel log_level = LEVEL_INFO):
     check_wholememory_error_code(wholememory_init(flags, log_level))
 
@@ -1016,7 +1037,7 @@ def finalize():
 
 def set_rmm_enabled(bool enabled):
     check_wholememory_error_code(wholememory_set_rmm_enabled(enabled))
-
+        
 def is_rmm_enabled():
     return wholememory_is_rmm_enabled()
 
@@ -1660,14 +1681,15 @@ def malloc(cython.size_t total_size,
            WholeMemoryMemoryType memory_type,
            WholeMemoryMemoryLocation memory_location,
            cython.size_t data_granularity,
-           cython.size_t[:] rank_entry_partition=None):
+           cython.size_t[:] rank_entry_partition=None,
+           WholeMemoryDataType dtype = DtUnknown):
     handle = PyWholeMemoryHandle()
     cdef size_t* partition_ptr = NULL
     if rank_entry_partition is not None and rank_entry_partition.size > 0:
         partition_ptr = <size_t*>&rank_entry_partition[0]
     check_wholememory_error_code(wholememory_malloc(&handle.wholememory_handle, total_size, py_comm.comm_id,
                                                     int(memory_type), int(memory_location),
-                                                    data_granularity, partition_ptr))
+                                                    data_granularity, partition_ptr, WholeMemoryDataType(dtype)))
     return handle
 
 def free(PyWholeMemoryHandle handle):
@@ -1678,7 +1700,9 @@ def create_wholememory_array(WholeMemoryDataType dtype,
                              PyWholeMemoryComm comm,
                              WholeMemoryMemoryType mem_type,
                              WholeMemoryMemoryLocation mem_location,
-                             cython.size_t[:]  tensor_entry_partition=None):
+                             cython.size_t[:] tensor_entry_partition=None,
+                             bool cooperative=False,
+                             int gpu_process_id=-1):
     wholememory_tensor = PyWholeMemoryTensor()
     wholememory_tensor.tensor_description.dtype = int(dtype)
     wholememory_tensor.tensor_description.storage_offset = 0
@@ -1693,7 +1717,9 @@ def create_wholememory_array(WholeMemoryDataType dtype,
                                                            comm.comm_id,
                                                            int(mem_type),
                                                            int(mem_location),
-                                                           partition_ptr))
+                                                           partition_ptr,
+                                                           cooperative,
+                                                           gpu_process_id))
     return wholememory_tensor
 
 def create_wholememory_matrix(WholeMemoryDataType dtype,
@@ -1703,7 +1729,9 @@ def create_wholememory_matrix(WholeMemoryDataType dtype,
                               PyWholeMemoryComm comm,
                               WholeMemoryMemoryType mem_type,
                               WholeMemoryMemoryLocation mem_location,
-                              cython.size_t[:] tensor_entry_partition=None):
+                              cython.size_t[:] tensor_entry_partition=None,
+                              bool cooperative=False,
+                              int gpu_process_id=-1):
     wholememory_tensor = PyWholeMemoryTensor()
     wholememory_tensor.tensor_description.dtype = int(dtype)
     wholememory_tensor.tensor_description.storage_offset = 0
@@ -1722,14 +1750,18 @@ def create_wholememory_matrix(WholeMemoryDataType dtype,
                                                            comm.comm_id,
                                                            int(mem_type),
                                                            int(mem_location),
-                                                           partition_ptr))
+                                                           partition_ptr,
+                                                           cooperative,
+                                                           gpu_process_id))
     return wholememory_tensor
 
 def create_wholememory_tensor(PyWholeMemoryTensorDescription tensor_description,
                               PyWholeMemoryComm comm,
                               WholeMemoryMemoryType mem_type,
                               WholeMemoryMemoryLocation mem_location,
-                              cython.size_t[:] tensor_entry_partition=None):
+                              cython.size_t[:] tensor_entry_partition=None,
+                              bool cooperative=False,
+                              int gpu_process_id=-1):
     if tensor_description.dim() != 1 and tensor_description.dim() != 2:
         raise NotImplementedError('WholeMemory currently only support 1D or 2D tensor')
     if tensor_description.stride()[tensor_description.dim() - 1] != 1:
@@ -1746,7 +1778,9 @@ def create_wholememory_tensor(PyWholeMemoryTensorDescription tensor_description,
                                                            comm.comm_id,
                                                            int(mem_type),
                                                            int(mem_location),
-                                                           partition_ptr))
+                                                           partition_ptr,
+                                                           cooperative,
+                                                           gpu_process_id))
     return wholememory_tensor
 
 def make_tensor_as_wholememory(PyWholeMemoryTensorDescription tensor_description,
@@ -1833,7 +1867,7 @@ cdef extern from "wholememory/wholememory_op.h":
                                                       wholememory_tensor_t indices_tensor,
                                                       wholememory_tensor_t wholememory_tensor,
                                                       wholememory_env_func_t * p_env_fns,
-                                                      void * stream)
+                                                      void * stream) nogil
     cdef wholememory_error_code_t wholememory_env_test_op(wholememory_tensor_t input_tensor,
                                                           wholememory_tensor_t output_fixed_tensor,
                                                           void *output_variable_device_tensor_handle,
@@ -1860,11 +1894,16 @@ cpdef void wholememory_scatter_op(WrappedLocalTensor input_tensor,
                                   PyWholeMemoryTensor wholememory_tensor,
                                   int64_t p_env_fns_int,
                                   int64_t stream_int):
-    check_wholememory_error_code(wholememory_scatter(<wholememory_tensor_t> <int64_t> input_tensor.get_c_handle(),
-                                                     <wholememory_tensor_t> <int64_t> indices_tensor.get_c_handle(),
-                                                     <wholememory_tensor_t> <int64_t> wholememory_tensor.get_c_handle(),
-                                                     <wholememory_env_func_t *> p_env_fns_int,
-                                                     <void *> stream_int))
+    cdef wholememory_tensor_t input_handle = <wholememory_tensor_t> <int64_t> input_tensor.get_c_handle()
+    cdef wholememory_tensor_t indices_handle = <wholememory_tensor_t> <int64_t> indices_tensor.get_c_handle()
+    cdef wholememory_tensor_t output_handle = <wholememory_tensor_t> <int64_t> wholememory_tensor.get_c_handle()
+    cdef wholememory_error_code_t status
+    # A Parquet producer thread can prepare the next shard during native scatter.
+    # Python environment callbacks acquire the GIL in their Cython wrappers.
+    with nogil:
+        status = wholememory_scatter(input_handle, indices_handle, output_handle,
+                                     <wholememory_env_func_t *> p_env_fns_int, <void *> stream_int)
+    check_wholememory_error_code(status)
 
 cpdef void wholememory_env_test_cython_op(WrappedLocalTensor input,
                                           WrappedLocalTensor output,

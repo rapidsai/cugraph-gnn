@@ -37,6 +37,10 @@ class DistTensor:
     fail_on_dtype_mismatch : bool
         Raise an error instead of warning and converting when Parquet column
         dtypes differ from ``dtype``.
+    cooperative : bool
+        Whether to use the cooperative SCADA API.
+    gpu_process_id : int
+        GPU process ID used to select the SCADA endpoint.
     dtype : Optional[torch.dtype]
         The dtype of the tensor. Required for file input and inferred from an
         in-memory ``torch.Tensor`` source.
@@ -74,6 +78,8 @@ class DistTensor:
         expected_shape: Optional[Union[list, tuple]] = None,
         last_dim_size: Optional[int] = None,
         fail_on_dtype_mismatch: bool = False,
+        cooperative: bool = False,
+        gpu_process_id: int = -1,
         **kwargs,
     ):
         self._tensor = None
@@ -89,7 +95,7 @@ class DistTensor:
                 raise ValueError("The shape of the tensor must be 1D or 2D.")
 
             self._tensor = create_wg_dist_tensor(
-                list(shape), dtype, device, partition_book, backend, *args, **kwargs
+                list(shape), dtype, device, partition_book, backend, *args, cooperative=cooperative, gpu_process_id=gpu_process_id, **kwargs
             )
             self.__dtype = dtype
         else:
@@ -133,13 +139,15 @@ class DistTensor:
                     file_format,
                     last_dim_size=last_dim_size,
                     fail_on_dtype_mismatch=fail_on_dtype_mismatch,
+                    cooperative=cooperative,
+                    gpu_process_id=gpu_process_id,
                     *args,
                     **kwargs,
                 )
                 self.__dtype = dtype
             else:
                 self._init_from_single_source(
-                    src, device, partition_book, backend, *args, **kwargs
+                    src, device, partition_book, backend, *args, cooperative=cooperative, gpu_process_id=gpu_process_id, **kwargs
                 )
 
     def _init_from_single_source(
@@ -171,12 +179,14 @@ class DistTensor:
             )
             self.__dtype = src.dtype
             host_tensor = src
+            if (src.gpu_process_id != -1):
+                return
         else:
             raise ValueError(
                 "Unsupported source type. Please provide "
                 "a torch.Tensor, a file path, or a list of file paths."
             )
-
+	
         self.load_from_global_tensor(host_tensor)
 
     def load_from_global_tensor(self, tensor):
@@ -469,6 +479,8 @@ class DistEmbedding(DistTensor):
         expected_shape: Optional[Union[list, tuple]] = None,
         last_dim_size: Optional[int] = None,
         fail_on_dtype_mismatch: bool = False,
+        cooperative: bool = False,
+        gpu_process_id: int = -1,
     ):
         self._name = name
 
@@ -486,6 +498,8 @@ class DistEmbedding(DistTensor):
             cache_policy=cache_policy,
             gather_sms=gather_sms,
             round_robin_size=round_robin_size,
+            cooperative=cooperative,
+            gpu_process_id=gpu_process_id,
         )
         self._embedding = self._tensor  # returned _tensor is a WmEmbedding object
         self._tensor = self._embedding.get_embedding_tensor()

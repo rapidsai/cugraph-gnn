@@ -313,6 +313,35 @@ dependencies:
           - libcurand-dev
           - libcusolver-dev
           - libcusparse-dev
+ # NVRTC and nvJitLink, which librtcx loads in a WHOLEGRAPH_SCADA_NVRTC=1 build (scada_nvrtc=true).
+    specific:
+      - output_types: [conda]
+        matrices:
+          - matrix:
+              scada_nvrtc: "true"
+            packages:
+              - cuda-nvrtc-dev
+              - libnvjitlink-dev
+          - matrix:
+            packages:
+  cuda_wheels:
+    specific:
+      - output_types: [requirements, constraints, pyproject]
+        matrices:
+          - matrix:
+              cuda: "12.*"
+              use_cuda_wheels: "true"
+              scada_nvrtc: "true"
+            packages:
+              - cuda-toolkit[nvjitlink,nvrtc]==12.*
+          - matrix:
+              cuda: "13.*"
+              use_cuda_wheels: "true"
+              scada_nvrtc: "true"
+            packages:
+              - cuda-toolkit[nvjitlink,nvrtc]==13.*
+          - matrix:
+            packages:
   common_build:
     common:
       - output_types: [conda, pyproject, requirements, constraints]

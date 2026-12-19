@@ -34,7 +34,10 @@ wholememory_error_code_t create_wholememory(wholememory_handle_t* wholememory_ha
                                             wholememory_memory_type_t memory_type,
                                             wholememory_memory_location_t memory_location,
                                             size_t data_granularity,
-                                            size_t* rank_entry_partition = nullptr) noexcept;
+                                            size_t* rank_entry_partition = nullptr,
+					    wholememory_dtype_t dtype = WHOLEMEMORY_DT_UNKNOWN,
+                                            bool cooperative = false,
+                                            int gpu_process_id = -1) noexcept; /* SCADA */
 
 wholememory_error_code_t destroy_wholememory_with_comm_locked(
   wholememory_handle_t wholememory_handle) noexcept;
@@ -57,6 +60,21 @@ wholememory_memory_location_t get_memory_location(wholememory_handle_t wholememo
 size_t get_total_size(wholememory_handle_t wholememory_handle) noexcept;
 
 size_t get_data_granularity(wholememory_handle_t wholememory_handle) noexcept;
+
+/* SCADA Function Definitions */
+
+#ifdef WITH_SCADA_SUPPORT
+wholememory_dtype_t get_scada_store_dtype(wholememory_handle_t wholememory_handle) noexcept;
+
+void* get_local_span(wholememory_handle_t wholememory_handle) noexcept;
+
+void* get_local_portal(wholememory_handle_t wholememory_handle) noexcept;
+
+unsigned get_local_sid(wholememory_handle_t wholememory_handle) noexcept;
+
+scada_dtype_t get_scada_dtype(wholememory_handle_t wholememory_handle) noexcept;
+#endif
+
 
 wholememory_error_code_t get_local_memory_from_handle(
   void** local_ptr,

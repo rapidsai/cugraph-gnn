@@ -29,6 +29,12 @@ def add_training_options(argparser: ArgumentParser):
         ),
     )
     argparser.add_argument(
+        "--embedding-location",
+        dest="embedding_location",
+        default="none",
+        help="Embedding location, should be none, cuda, cpu, nvme",
+    )
+    argparser.add_argument(
         "--cache-type",
         dest="cache_type",
         default="none",
@@ -70,6 +76,15 @@ def add_training_options(argparser: ArgumentParser):
         default="info",
         help="Logging level of wholegraph, should be: trace, debug, info, warn, error",
     )
+# SCADA parameter
+    argparser.add_argument(
+        "--cooperative",
+        dest="cooperative",
+        action="store_true",
+        default=True,
+        help="cooperative flag for SCADA API",
+    )
+
 
 
 def add_common_graph_options(argparser: ArgumentParser):

@@ -43,7 +43,9 @@ wholememory_error_code_t wholememory_create_tensor(
   wholememory_comm_t comm,
   wholememory_memory_type_t memory_type,
   wholememory_memory_location_t memory_location,
-  size_t* tensor_entry_partition)
+  size_t* tensor_entry_partition,
+  bool cooperative,
+  int gpu_process_id) /* SCADA */
 {
   if (p_wholememory_tensor == nullptr) {
     WHOLEMEMORY_ERROR("p_wholememory_tensor is nullptr");
@@ -89,7 +91,10 @@ wholememory_error_code_t wholememory_create_tensor(
                                      memory_type,
                                      memory_location,
                                      granularity,
-                                     tensor_entry_partition);
+                                     tensor_entry_partition,
+				     tensor_description->dtype,
+                                     cooperative,
+                                     gpu_process_id); /* SCADA */
   inc_tensor_count();
   if (ret_code != WHOLEMEMORY_SUCCESS) { free(wholememory_tensor); }
   return ret_code;

@@ -37,6 +37,8 @@ VALIDARGS="
    --pydevelop
    --allgpuarch
    --compile-cmd
+   --enable-scada
+   --enable-scada-observability
    --clean
    -h
    --help
@@ -60,6 +62,8 @@ HELP="$0 [<target> ...] [<flag> ...]
    --allgpuarch               - build for all supported GPU architectures
    --enable-nvshmem            - build with nvshmem support (beta).
    --compile-cmd               - only output compile commands (invoke CMake without build)
+   --enable-scada             - built with SCADA support
+   --enable-scada-observability - built with SCADA observability (requires enable SCADA)
    --clean                    - clean an individual target (note: to do a complete rebuild, use the clean target described above)
    -h                         - print this text
 
@@ -155,6 +159,21 @@ if hasArg --enable-nvshmem; then
 else
     BUILD_WITH_NVSHMEM=OFF
 fi
+
+if hasArg --enable-scada; then 
+    BUILD_WITH_SCADA=ON        
+    WHOLEGRAPH_SCADA_NVRTC=1   
+else
+    BUILD_WITH_SCADA=OFF      
+    WHOLEGRAPH_SCADA_NVRTC=0
+fi  
+ 
+if hasArg --enable-scada-observability; then
+    WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY=ON
+else
+    WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY=OFF
+fi  
+
 if hasArg tests; then
     BUILD_TESTS=ON
 else
@@ -229,7 +248,10 @@ if hasArg libwholegraph || buildDefault || hasArg all ; then
           -DCMAKE_PREFIX_PATH=${INSTALL_PREFIX} \
           -DCMAKE_MESSAGE_LOG_LEVEL=VERBOSE \
           -DBUILD_TESTS=${BUILD_TESTS} \
-          -DBUILD_WITH_NVSHMEM=${BUILD_WITH_NVSHMEM}
+          -DBUILD_WITH_NVSHMEM=${BUILD_WITH_NVSHMEM}\
+          -DBUILD_WITH_SCADA=${BUILD_WITH_SCADA} \
+          -DWHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY=${WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY}\
+	  -DWHOLEGRAPH_SCADA_NVRTC=${WHOLEGRAPH_SCADA_NVRTC}
 
     cd ${LIBWHOLEGRAPH_BUILD_DIR}
 

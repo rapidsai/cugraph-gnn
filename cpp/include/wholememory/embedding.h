@@ -122,6 +122,8 @@ wholememory_error_code_t wholememory_destroy_embedding_cache_policy(
  * world_size
  * @param user_defined_sms : User-defined sms number for raw embedding gather/scatter
  * @param round_robin_size : continuous embedding size in each rank under round-robin shard mode
+ * @param cooperative : whether to use cooperative SCADA API.
+ * @param gpu_process_id: SCADA GPU Process ID to select Nth GPU from CUDA_VISIBLE_DEVICES (default -1)
  * @return : wholememory_error_code_t
  */
 wholememory_error_code_t wholememory_create_embedding(
@@ -133,7 +135,9 @@ wholememory_error_code_t wholememory_create_embedding(
   wholememory_embedding_cache_policy_t cache_policy,
   size_t* embedding_entry_partition = nullptr,
   int user_defined_sms              = -1,
-  int round_robin_size              = 0);
+  int round_robin_size              = 0,
+  bool cooperative = false, /* SCADA */
+  int gpu_process_id = -1); /* SCADA */
 
 /**
  * Destroy WholeMemory Embedding

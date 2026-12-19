@@ -27,6 +27,8 @@ typedef struct wholememory_tensor_* wholememory_tensor_t;
  * @param memory_type : Memory Type of the underlying WholeMemory
  * @param memory_location : Memory Location of the underlying WholeMemory
  * @param tensor_entry_partition : Tensor entry count of each rank, the length must be world_size.
+ * @param cooperative : whether to use cooperative SCADA API.
+ * @param gpu_process_id: SCADA GPU process ID to select Nth GPU from CUDA_VISIBLE-DEVICES (default -1)
  * @return : wholememory_error_code_t
  */
 wholememory_error_code_t wholememory_create_tensor(
@@ -35,7 +37,9 @@ wholememory_error_code_t wholememory_create_tensor(
   wholememory_comm_t comm,
   wholememory_memory_type_t memory_type,
   wholememory_memory_location_t memory_location,
-  size_t* tensor_entry_partition = nullptr);
+  size_t* tensor_entry_partition = nullptr,
+  bool cooperative = false, /* SCADA */
+  int gpu_process_id = -1); /* SCADA */
 
 /**
  * Destroy WholeMemory Tensor

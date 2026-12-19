@@ -104,6 +104,13 @@ def _resolve_file_format(filelist: List[str], file_format: str) -> str:
         raise ValueError("All files must have the same format when file_format='auto'")
     return detected_formats.pop()
 
+def _validate_file_loading_location(file_format: str, memory_location: str):
+    if file_format != "binary" and memory_location.lower() == "nvme":
+        raise NotImplementedError(
+            "Parquet loading into SCADA/NVMe requires a bounded device "
+            "staging and scatter path; SCADA storage does not expose the "
+            "local tensor view used by the CPU/CUDA Parquet loader"
+        )
 
 def _parquet_file_metadata(
     filename: str,
@@ -527,6 +534,13 @@ class WholeMemoryTensor(object):
             )
 
         memory_location = self.wmb_tensor.get_wholememory_handle().get_memory_location()
+        if memory_location == WholeMemoryMemoryLocation.MlNvme:
+            raise NotImplementedError( 
+                "Parquet loading into SCADA/NVMe requires a bounded device "
+                "staging and scatter path; SCADA storage does not expose the "
+                "local tensor view used by the CPU/CUDA Parquet loader"
+            )
+
         is_host_memory = memory_location == WholeMemoryMemoryLocation.MlHost
 
         # Request a view in the destination's native location. In particular,
@@ -621,6 +635,8 @@ def create_wholememory_tensor(
     dtype: "torch.dtype",
     strides: List[int],
     tensor_entry_partition: Union[List[int], None] = None,
+    cooperative: bool = False,
+    gpu_process_id: int = -1,
 ):
     """
     Create empty WholeMemory Tensor. Now only support dim = 1 or 2
@@ -634,6 +650,8 @@ def create_wholememory_tensor(
       tensor_entry_partition[i] determines the entry count of rank
       i and shoud be a positive integer; the sum of tensor_entry_partition
       should equal to total entry count; entries will be equally partitioned if None
+    :param cooperative: whether to use the cooperative SCADA API
+    :param gpu_process_id: GPU process ID used to select the SCADA endpoint
     :return: Allocated WholeMemoryTensor
     """
     dim = len(sizes)
@@ -657,7 +675,7 @@ def create_wholememory_tensor(
 
     return WholeMemoryTensor(
         wmb.create_wholememory_tensor(
-            td, comm.wmb_comm, wm_memory_type, wm_location, tensor_entry_partition
+            td, comm.wmb_comm, wm_memory_type, wm_location, tensor_entry_partition, cooperative, gpu_process_id,
         )
     )
 
@@ -675,6 +693,8 @@ def create_wholememory_tensor_from_filelist(
     expected_entry_count: Union[int, None] = None,
     expected_shape: Union[List[int], tuple, None] = None,
     fail_on_dtype_mismatch: bool = False,
+    cooperative: bool = False,
+    gpu_process_id: int = -1,
 ):
     """
     Create WholeMemory Tensor from a list of files.
@@ -698,6 +718,8 @@ def create_wholememory_tensor_from_filelist(
       Parquet file defaults to 1-D unless ``(N, 1)`` is specified here.
     :param fail_on_dtype_mismatch: raise an error instead of warning and
       converting when Parquet column dtypes differ from ``dtype``.
+    :param cooperative: whether to use the cooperative SCADA API
+    :param gpu_process_id: GPU process ID used to select the SCADA endpoint
     :return: WholeMemoryTensor
     """
     filelist = _normalize_filelist(filelist)
@@ -739,6 +761,8 @@ def create_wholememory_tensor_from_filelist(
         dtype,
         strides,
         tensor_entry_partition,
+        cooperative,
+        gpu_process_id,
     )
     wm_tensor.from_filelist(filelist, file_format=file_format)
     return wm_tensor

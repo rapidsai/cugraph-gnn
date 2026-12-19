@@ -30,6 +30,8 @@ def create_wg_dist_tensor(
     location: str = "cpu",
     partition_book: Union[List[int], None] = None,
     backend: str = "nccl",
+    cooperative: bool = False,
+    gpu_process_id: int = -1,
     **kwargs,
 ):
     """
@@ -52,6 +54,10 @@ def create_wg_dist_tensor(
         Defaults to an even partitioning scheme.
     backend : str, optional
         The backend for the distributed tensor [ "nccl" | "vmm" | "nvshmem" ]
+    cooperative : bool, optional
+        Whether to use the cooperative SCADA API.
+    gpu_process_id : int, optional
+        GPU process ID used to select the SCADA endpoint.
     """
     global_comm = wgth.get_global_communicator()
     partition_book = (
@@ -83,6 +89,8 @@ def create_wg_dist_tensor(
             shape,
             cache_policy=cache_policy,
             embedding_entry_partition=partition_book,
+            cooperative=cooperative,
+            gpu_process_id=gpu_process_id,
             **kwargs,
         )
     else:
@@ -97,6 +105,8 @@ def create_wg_dist_tensor(
             dtype,
             strides=None,
             tensor_entry_partition=partition_book,
+            cooperative=cooperative,
+            gpu_process_id=gpu_process_id,
         )
 
     return wm_embedding
@@ -142,6 +152,10 @@ def create_wg_dist_tensor_from_files(
     fail_on_dtype_mismatch : bool, optional
         Raise an error instead of warning and converting when Parquet column
         dtypes differ from ``dtype``.
+    cooperative : bool, optional
+        Whether to use the cooperative SCADA API.
+    gpu_process_id : int, optional
+        GPU process ID used to select the SCADA endpoint.
     """
     global_comm = wgth.get_global_communicator()
     partition_book = (
@@ -177,6 +191,8 @@ def create_wg_dist_tensor_from_files(
             file_format=file_format,
             expected_shape=expected_shape,
             fail_on_dtype_mismatch=fail_on_dtype_mismatch,
+            cooperative=cooperative,
+            gpu_process_id=gpu_process_id,
             **kwargs,
         )
     else:
@@ -191,6 +207,8 @@ def create_wg_dist_tensor_from_files(
             file_format=file_format,
             expected_shape=expected_shape,
             fail_on_dtype_mismatch=fail_on_dtype_mismatch,
+            cooperative=cooperative,
+            gpu_process_id=gpu_process_id,
         )
     return wm_embedding
 

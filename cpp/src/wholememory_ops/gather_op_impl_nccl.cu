@@ -7,6 +7,7 @@
 #include <wholememory/env_func_ptrs.h>
 #include <wholememory/wholememory.h>
 
+#include "cuda_macros.hpp"
 #include "logger.hpp"
 #include "wholememory/communicator.hpp"
 #include "wholememory/memory_handle.hpp"
@@ -181,6 +182,31 @@ wholememory_error_code_t wholememory_gather_distributed(
   cudaStream_t stream,
   int gather_sms)
 {
+
+#ifdef WITH_SCADA_SUPPORT
+
+  wholememory_memory_location_t ml = wholememory_get_memory_location(wholememory_handle);
+
+  if (ml == WHOLEMEMORY_ML_NVME) {
+    if (wholememory_get_distributed_backend(wholememory_handle) != WHOLEMEMORY_DB_NCCL) {
+      return WHOLEMEMORY_INVALID_INPUT;
+    }
+    return wholememory_gather_nccl_scada(wholememory_handle,
+                                         wholememory_desc,
+                                         indices,
+                                         indice_desc,
+                                         output,
+                                         output_desc,
+                                         p_env_fns,
+                                         stream,
+                                         gather_sms);
+  }
+
+
+
+#endif
+
+
 #ifdef WITH_NVSHMEM_SUPPORT
 
   if (wholememory_get_distributed_backend(wholememory_handle) == WHOLEMEMORY_DB_NVSHMEM) {

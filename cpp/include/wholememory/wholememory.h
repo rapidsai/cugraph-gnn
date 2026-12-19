@@ -64,6 +64,7 @@ enum wholememory_memory_location_t {
   WHOLEMEMORY_ML_NONE = 0, /*!< Not defined */
   WHOLEMEMORY_ML_DEVICE,   /*!< Device Memory */
   WHOLEMEMORY_ML_HOST,     /*!< Host Memory */
+  WHOLEMEMORY_ML_NVME,     /*!< SCADA NVMe Memory */
 };
 
 enum wholememory_distributed_backend_t {
@@ -89,6 +90,16 @@ enum LogLevel {
  * @return : wholememory_error_code_t
  */
 wholememory_error_code_t wholememory_init(unsigned int flags, LogLevel log_level = LEVEL_INFO);
+
+/**
+ * Initialize  SCADA Env for WholeMemory
+ * @param wm_memory_type
+ * @param wm_memory_location
+ * @return : wholememory_error_code_t
+ */
+wholememory_error_code_t wholememory_scada_init(wholememory_memory_type_t wm_memory_type,
+                                                wholememory_memory_location_t wm_memory_location);
+
 
 /**
  * Finalize WholeMemory library
@@ -275,6 +286,9 @@ typedef struct wholememory_handle_* wholememory_handle_t;
  * @param memory_location : memory location, host or device
  * @param data_granularity : granularity size of data, which is guaranteed not to be partitioned.
  * @param rank_entry_partition : entry count of each rank (size of entry equal to data_granularity)
+ * @param dtype : date type of wholememory tensor / embedding.
+ * @param cooperative : whether to use cooperative SCADA API allocation
+ * @param gpu_process_id: SCADA GPU process ID to select Nth GPU from CUDA_VISIBLE_DEVICES (default -1)
  * @return : wholememory_error_code_t
  */
 wholememory_error_code_t wholememory_malloc(wholememory_handle_t* wholememory_handle_ptr,
@@ -283,7 +297,10 @@ wholememory_error_code_t wholememory_malloc(wholememory_handle_t* wholememory_ha
                                             wholememory_memory_type_t memory_type,
                                             wholememory_memory_location_t memory_location,
                                             size_t data_granularity,
-                                            size_t* rank_entry_partition = nullptr);
+                                            size_t* rank_entry_partition = nullptr,
+                                            wholememory_dtype_t dtype = WHOLEMEMORY_DT_UNKNOWN,
+                                            bool cooperative = false,
+                                            int gpu_process_id = -1);
 
 /**
  * Free allocated WholeMemory Handle
@@ -351,6 +368,45 @@ size_t wholememory_get_total_size(wholememory_handle_t wholememory_handle);
  * @return : data granularity size
  */
 size_t wholememory_get_data_granularity(wholememory_handle_t wholememory_handle);
+
+#ifdef WITH_SCADA_SUPPORT                   
+ 
+/**                                  
+ * get data type of WholeMemory SCADA Store
+ * @param wholememory_handle : WholeMemory Handle                   
+ * @return : data type                                        
+*/                                          
+wholememory_dtype_t wholememory_get_scada_store_dtype(wholememory_handle_t wholememory_handle);
+                                            
+/**                                         
+ * get local span of WholeMemory SCADA Store
+ * @param wholememory_handle : WholeMemory Handle
+ * @return : local span                                  
+*/                                          
+void* wholememory_get_local_span(wholememory_handle_t wholememory_handle);
+
+/**
+ * get local portal of WholeMemory SCADA Store
+ * @param wholememory_handle : WholeMemory Handle
+ * @return : local portal
+*/ 
+void* wholememory_get_local_portal(wholememory_handle_t wholememory_handle);
+ 
+/**                                                               
+ * get sid of WholeMemory SCADA Store of the slab 
+ * @param wholememory_handle : WholeMemory Handle
+ * @return : sid                     
+*/ 
+unsigned wholememory_get_local_sid(wholememory_handle_t wholememory_handle);
+
+/**
+ * get scada value dtype of WholeMemory Scada Store
+ * @param wholememory_handle : WholeMemory Handle
+ * @return : scada value dtype
+*/
+scada_dtype_t wholememory_get_scada_value_dtype(wholememory_handle_t wholememory_handle);
+
+#endif
 
 /**
  * Get local memory from WholeMemory Handle of current rank, local memory has direct access to the
