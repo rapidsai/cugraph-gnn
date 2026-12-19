@@ -173,27 +173,28 @@ if(BUILD_WITH_SCADA)
 
 endif()
 
+file(
+  GLOB
+  WHOLEGRAPH_SOURCES
+  "src/*.cpp"
+  "src/wholememory/*.cpp"
+  "src/wholememory_ops/*.cpp"
+  "src/wholememory_ops/*.cu"
+  "src/wholememory_ops/functions/*.cu"
+  "src/wholegraph_ops/*.cpp"
+  "src/wholegraph_ops/*.cu"
+  "src/graph_ops/*.cu"
+  "src/graph_ops/*.cpp"
+)
+
 if(BUILD_WITH_SCADA)
-	file(
-	  GLOB
-	  WHOLEGRAPH_SOURCES
-	  "src/*.cu"
-	  "src/wholememory/*.cu"
-	)
+file(
+  GLOB
+  WHOLEGRAPH_SOURCES
+  "src/*.cu"
+  "src/wholememory/*.cu"
+)
 endif()
-	file(
-	  GLOB
-	  WHOLEGRAPH_SOURCES
-	  "src/*.cpp"
-	  "src/wholememory/*.cpp"
-	  "src/wholememory_ops/*.cpp"
-	  "src/wholememory_ops/*.cu"
-	  "src/wholememory_ops/functions/*.cu"
-	  "src/wholegraph_ops/*.cpp"
-	  "src/wholegraph_ops/*.cu"
-	  "src/graph_ops/*.cu"
-	  "src/graph_ops/*.cpp"
-	)
 
 add_library(wholegraph)
 add_library(wholegraph::wholegraph ALIAS wholegraph)
