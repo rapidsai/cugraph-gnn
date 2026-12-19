@@ -2192,6 +2192,11 @@ wholememory_error_code_t create_wholememory(wholememory_handle_t* wholememory_ha
       }
     else{
 #endif
+
+        if (memory_location == WHOLEMEMORY_ML_NVME) { 
+            WHOLEMEMORY_FATAL("Can not allocate NVME space in a non-SCADA setup"); 
+        }
+
         whole_memory_handle->impl = new distributed_wholememory_impl(whole_memory_handle,
                                                                      total_size,
                                                                      comm,
